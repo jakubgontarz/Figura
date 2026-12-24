@@ -6,7 +6,7 @@
 import React, { useEffect, useRef } from 'react';
 import { LengthUnit, pxPerUnit } from '../core/Units.ts';
 import { mapHex } from '../core/Theme.ts';
-import { useSettings } from './useSettings.ts';
+import { useSettings } from '../core/Settings.ts';
 
 /** Grubość linijki (px CSS). */
 export const RULER_SIZE = 18;
@@ -14,7 +14,7 @@ export const RULER_SIZE = 18;
 const BASE = { bg: '#2a2a2a', bgDoc: '#3a3a3a', tick: '#8c8c8c', text: '#b4b4b4', edge: '#111111' };
 
 /** Najmniejszy „ładny” krok (1, 2, 5 × 10^k) w jednostkach, dla którego odstęp na ekranie nie spada poniżej `minScreen`. */
-export function niceStep(screenPerUnit: number, minScreen = 56): number {
+function niceStep(screenPerUnit: number, minScreen = 56): number {
   for (let e = -5; e <= 9; e++) {
     for (const m of [1, 2, 5]) {
       const step = m * Math.pow(10, e);

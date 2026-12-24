@@ -11,11 +11,12 @@ import {
   Palette,
   Stamp,
   Waves,
+  Bandage,
   Pipette,
   SquareDashed,
-  CircleDashed,
   Lasso,
   Wand2,
+  Sparkles,
   SquareDashedMousePointer,
   SquareMousePointer,
   PaintBucket,
@@ -33,7 +34,7 @@ import {
 } from 'lucide-react';
 import { ShapeKind, ToolType } from '../core/types.ts';
 import { toolKeyLabel } from '../core/ToolKeys.ts';
-import { useSettings } from './useSettings.ts';
+import { useSettings } from '../core/Settings.ts';
 
 interface ToolboxProps {
   activeTool: ToolType;
@@ -58,16 +59,16 @@ export const Toolbox: React.FC<ToolboxProps> = ({
   useSettings(); // podpowiedzi odświeżają się po zmianie skrótów
   const tools: ToolDefinition[] = [
     {
-      id: 'select-rect',
-      name: 'Zaznaczenie prostokątne',
-      shortcut: 'S',
-      icon: <SquareDashed size={16} strokeWidth={2.2} />,
+      id: 'transform-content',
+      name: 'Przekształć zawartość',
+      shortcut: 'Ctrl+T',
+      icon: <SquareMousePointer size={16} strokeWidth={2.2} />,
     },
     {
-      id: 'select-ellipse',
-      name: 'Zaznaczenie eliptyczne',
-      shortcut: 'M',
-      icon: <CircleDashed size={16} strokeWidth={2.2} />,
+      id: 'select-rect',
+      name: 'Zaznaczenie kształtem',
+      shortcut: 'S',
+      icon: <SquareDashed size={16} strokeWidth={2.2} />,
     },
     {
       id: 'select-lasso',
@@ -82,16 +83,16 @@ export const Toolbox: React.FC<ToolboxProps> = ({
       icon: <Wand2 size={16} strokeWidth={2.2} />,
     },
     {
+      id: 'ai-select',
+      name: 'Zaznaczenie AI',
+      shortcut: 'Shift+W',
+      icon: <Sparkles size={16} strokeWidth={2.2} />,
+    },
+    {
       id: 'transform-selection',
       name: 'Przekształć zaznaczenie',
       shortcut: 'T',
       icon: <SquareDashedMousePointer size={16} strokeWidth={2.2} />,
-    },
-    {
-      id: 'transform-content',
-      name: 'Przekształć zawartość',
-      shortcut: 'Ctrl+T',
-      icon: <SquareMousePointer size={16} strokeWidth={2.2} />,
     },
     {
       id: 'brush',
@@ -128,6 +129,12 @@ export const Toolbox: React.FC<ToolboxProps> = ({
       name: 'Deformacja',
       shortcut: 'D',
       icon: <Waves size={16} strokeWidth={2.2} />,
+    },
+    {
+      id: 'patch',
+      name: 'Łatka (inpainting)',
+      shortcut: 'I',
+      icon: <Bandage size={16} strokeWidth={2.2} />,
     },
     {
       id: 'bucket',
@@ -195,6 +202,11 @@ export const Toolbox: React.FC<ToolboxProps> = ({
     const byId = (id: ToolType) => tools.find((t) => t.id === id)!;
     const vtools: (ToolDefinition | { placeholder: string; icon: React.ReactNode })[] = [
       { id: 'vector-select', name: 'Manipulacja (edycja obiektów wektorowych)', shortcut: 'V', icon: <MousePointer2 size={16} strokeWidth={2.2} /> },
+      byId('select-rect'),
+      byId('select-lasso'),
+      byId('magic-wand'),
+      byId('ai-select'),
+      byId('transform-selection'),
       { id: 'pen', name: 'Pisak (swobodna krzywa wektorowa)', shortcut: 'N', icon: <PenLine size={16} strokeWidth={2.2} /> },
       byId('shapes'),
       byId('line'),

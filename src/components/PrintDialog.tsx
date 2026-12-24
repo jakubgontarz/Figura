@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Select } from './Select.tsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { GraphicEngine } from '../core/GraphicEngine.ts';
 import { ExportScope, exportSourceRect, renderExportSource } from '../core/Export.ts';
 import { printHtml } from '../platform/index.ts';
 import { DialogWindow } from './DialogWindow.tsx';
 import { ScrubField } from './ScrubField.tsx';
-import { btnGhost, btnPrimary, CHECKER_STYLE, FormRow, Seg, SectionTitle } from './formBits.tsx';
+import { btnGhost, btnPrimary, FormRow, Seg, SectionTitle } from './formBits.tsx';
 import { dialogOwnsKey } from '../core/dialogStack.ts';
 import { persist } from '../core/Persist.ts';
 
@@ -205,7 +206,7 @@ img{position:absolute;left:${left}mm;top:${top}mm;width:${imgW}mm;height:${imgH}
         <div className="flex-1 min-w-0 flex flex-col gap-1.5">
           <SectionTitle>Papier</SectionTitle>
           <FormRow label="Rozmiar">
-            <select
+            <Select
               value={paper}
               onChange={(e) => setPaper(e.target.value)}
               data-testid="print-paper"
@@ -216,7 +217,7 @@ img{position:absolute;left:${left}mm;top:${top}mm;width:${imgW}mm;height:${imgH}
                   {x.label}
                 </option>
               ))}
-            </select>
+            </Select>
           </FormRow>
           <FormRow label="Orientacja" hint={orient === 'auto' ? `Dobrana do obrazu: ${landscape ? 'pozioma' : 'pionowa'}` : undefined}>
             <Seg

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Select } from './Select.tsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { CircleDashed, Copy, Eye, EyeOff, Plus, Save, Trash2 } from 'lucide-react';
 import type { GraphicEngine } from '../core/GraphicEngine.ts';
@@ -311,16 +312,8 @@ export const ChannelsPanel: React.FC<ChannelsPanelProps> = ({ engine, onChanged 
         ))}
       </div>
 
-      <div className="text-[10px] leading-snug text-[color:var(--h-8a8a8a,#8a8a8a)] min-h-[26px]" data-testid="channels-hint">
-        {selAlpha
-          ? 'Edycja kanału: pędzel, gumka, wiadro i gradient malują w kanale (biel = zaznaczone, czerń = niezaznaczone). Wybierz RGB, by wrócić do warstw.'
-          : restricted
-          ? `Zmiany pikseli trafiają tylko do kanałów: ${editNames.join(', ')}.`
-          : 'Oko steruje widocznością na płótnie, zaznaczenie wiersza wybiera kanały do edycji.'}
-      </div>
-
       <div className="flex items-center gap-1 shrink-0">
-        <select
+        <Select
           data-testid="channels-mode"
           value={mode}
           onChange={(e) => setMode(e.target.value as ChannelCombine)}
@@ -332,7 +325,7 @@ export const ChannelsPanel: React.FC<ChannelsPanelProps> = ({ engine, onChanged 
               {m.label}
             </option>
           ))}
-        </select>
+        </Select>
         <button type="button" data-testid="channels-load" className={tbBtn} disabled={!selAlpha} onClick={onLoad} title="Wczytaj zaznaczony kanał jako zaznaczenie">
           <CircleDashed size={13} />
         </button>

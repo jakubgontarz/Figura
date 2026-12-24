@@ -197,8 +197,6 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = ({ engine, zoom, pa
 
   useEffect(() => () => { if (rafRef.current !== null) cancelAnimationFrame(rafRef.current); }, []);
 
-  const sliderValue = Math.log(zoom / MIN_ZOOM) / Math.log(MAX_ZOOM / MIN_ZOOM);
-
   return (
     <div className="flex flex-col gap-2" data-testid="navigator-panel">
       <div className="flex justify-center">
@@ -290,9 +288,6 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = ({ engine, zoom, pa
             <Maximize2 size={9} /> Dopasuj
           </button>
         </div>
-      </div>
-      <div className="text-[9.5px] text-[color:var(--h-777777,#777777)] leading-snug">
-        Podgląd orientacyjny: bez korekcji i efektów warstw. Przeciągnij czerwoną ramkę, aby przesunąć widok; kółko myszy zmienia powiększenie.
       </div>
     </div>
   );

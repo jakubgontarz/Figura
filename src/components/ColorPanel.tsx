@@ -3,10 +3,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ArrowLeftRight } from 'lucide-react';
 import { ColorPickerBody } from './ColorPicker.tsx';
 import { SKColor, hexToSkColor, skColorToHex } from '../core/types.ts';
+import { clearRecentColors, pushRecentColor, useRecentColors } from '../core/RecentColors.ts';
 
 interface ColorPanelProps {
   primaryColor: SKColor;
@@ -31,11 +32,28 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
   navContent,
 }) => {
   const [activeSlot, setActiveSlot] = useState<'primary' | 'secondary'>('primary');
-  /** false: kwadrat S-V z paskiem barwy (domyślnie), true: sześć pól R, G, B, H, S, V. Przycisk „Metoda” przełącza. */
+  /** false: kwadrat S-V z paskiem barwy (domyślnie), true: sześć suwaków R, G, B, H, S, V. Przycisk „Suwaki” przełącza. */
   const [fieldsMode, setFieldsMode] = useState(false);
 
   const currentColor = activeSlot === 'primary' ? primaryColor : secondaryColor;
   const updateCurrentColor = activeSlot === 'primary' ? onChangePrimaryColor : onChangeSecondaryColor;
+
+  const recent = useRecentColors();
+  // Kolor trafia na listę „ostatnio używanych”, gdy przez chwilę się nie zmienia (przeciąganie w wybieraczu nie zaśmieca listy)
+  const primHex = skColorToHex(primaryColor);
+  const secHex = skColorToHex(secondaryColor);
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) {
+      firstRun.current = false;
+      return;
+    }
+    const t = setTimeout(() => {
+      pushRecentColor(secHex);
+      pushRecentColor(primHex);
+    }, 900);
+    return () => clearTimeout(t);
+  }, [primHex, secHex]);
 
   const hexString = skColorToHex(currentColor);
   const [hexInput, setHexInput] = useState(hexString);
@@ -52,9 +70,9 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
   };
 
   return (
-    <div className="bg-transparent text-xs select-none">
+    <div className="bg-transparent text-xs select-none h-full flex flex-col min-h-0">
       {/* Pasek Zakładek (Tab Strip) */}
-      <div className="flex items-center border-b border-[color:var(--h-333333,#333333)] mb-2 pb-0.5">
+      <div className="flex items-center border-b border-[color:var(--h-333333,#333333)] mb-2 pb-0.5 shrink-0" data-testid="right-tabstrip">
         {(['color', 'props', 'nav'] as const).map((t) => (
           <button
             key={t}
@@ -68,13 +86,14 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
         ))}
       </div>
 
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden pr-1" data-scrollbar-outset="8" data-testid="right-scroll">
       {tab === 'props' ? (
         propsContent
       ) : tab === 'nav' ? (
         navContent
       ) : (
         <>
-      {/* Górny wiersz: Podgląd Kolorów + Hex + Przycisk Metoda */}
+      {/* Górny wiersz: Podgląd Kolorów + Hex + Przycisk Suwaki */}
       <div className="flex items-center justify-between gap-1 mb-2">
         <div className="flex items-center gap-1">
           {/* Nakładające się kwadraty koloru głównego i dodatkowego */}
@@ -130,7 +149,7 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
           </button>
         </div>
 
-        {/* Pole Hex i Przycisk Metoda */}
+        {/* Pole Hex i Przycisk Suwaki */}
         <div className="flex items-center gap-1 shrink-0">
           <input
             type="text"
@@ -153,16 +172,50 @@ export const ColorPanel: React.FC<ColorPanelProps> = ({
             className={`h-5.5 px-2 rounded border text-[11px] cursor-pointer transition-colors ${
               fieldsMode ? 'bg-[color:var(--h-094771,#094771)] border-[color:var(--h-007acc,#007acc)] text-white' : 'bg-[color:var(--h-282828,#282828)] border-[color:var(--h-3e3e3e,#3e3e3e)] text-[color:var(--h-cccccc,#cccccc)] hover:bg-[color:var(--h-383838,#383838)] hover:text-[color:var(--t-white,#fff)]'
             }`}
-            title={fieldsMode ? 'Wróć do kwadratu barw i paska odcienia' : 'Pokaż pola R, G, B, H, S, V'}
+            title={fieldsMode ? 'Wróć do kwadratu barw i paska odcienia' : 'Pokaż suwaki R, G, B, H, S, V'}
           >
-            Metoda
+            Suwaki
           </button>
         </div>
       </div>
 
       <ColorPickerBody color={currentColor} onChange={updateCurrentColor} onChangeSecondary={onChangeSecondaryColor} fieldsMode={fieldsMode} />
+
+      {/* Ostatnio używane kolory: klik = kolor główny, prawy klik = dodatkowy */}
+      {recent.length > 0 && (
+        <div className="mt-2" data-testid="recent-colors">
+          <div className="flex items-center justify-between mb-1">
+            <span className="text-[10px] text-[color:var(--h-888888,#888888)]">Ostatnio używane</span>
+            <button
+              type="button"
+              onClick={clearRecentColors}
+              title="Wyczyść listę ostatnio używanych kolorów"
+              className="text-[10px] text-[color:var(--h-888888,#888888)] hover:text-[color:var(--t-white,#fff)] cursor-pointer"
+            >
+              Wyczyść
+            </button>
+          </div>
+          <div className="grid grid-cols-8 gap-1">
+            {recent.map((h) => (
+              <button
+                key={h}
+                type="button"
+                title={`${h} (klik: kolor główny, prawy klik: dodatkowy)`}
+                onClick={() => onChangePrimaryColor(hexToSkColor(h, primaryColor.a))}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  onChangeSecondaryColor(hexToSkColor(h, secondaryColor.a));
+                }}
+                className="w-full aspect-[2/1] rounded-xs border border-[color:var(--h-222222,#222222)] cursor-pointer p-0 hover:border-white hover:outline hover:outline-1 hover:outline-white"
+                style={{ backgroundColor: h }}
+              />
+            ))}
+          </div>
+        </div>
+      )}
         </>
       )}
+      </div>
     </div>
   );
 };

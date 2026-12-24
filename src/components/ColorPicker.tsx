@@ -6,19 +6,14 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { ScrubField } from './ScrubField.tsx';
 import { createPortal } from 'react-dom';
-import { Plus, Palette } from 'lucide-react';
+import { Plus } from 'lucide-react';
+import { PaletteMenu } from './PaletteMenu.tsx';
+import { palettes, usePalettes } from '../core/Palettes.ts';
 import { SKColor, hexToSkColor, skColorToHex } from '../core/types.ts';
 
-// Domyślna 32-kolorowa paleta Paint.NET
-export const DEFAULT_PALETTE_HEX = [
-  '#000000', '#404040', '#FF0000', '#FF6A00', '#FFD800', '#B6FF00', '#4CFF00', '#00FF21',
-  '#00FF90', '#00FFFF', '#0094FF', '#0026FF', '#4800FF', '#B200FF', '#FF00DC', '#FF006E',
-  '#FFFFFF', '#808080', '#7F0000', '#7F3300', '#7F6A00', '#5B7F00', '#267F00', '#007F0E',
-  '#007F46', '#007F7F', '#004A7F', '#00137F', '#24007F', '#59007F', '#7F006E', '#7F0037',
-];
 
 // Konwersje RGB <-> HSV
-export function rgbToHsv(r: number, g: number, b: number) {
+function rgbToHsv(r: number, g: number, b: number) {
   r /= 255;
   g /= 255;
   b /= 255;
@@ -46,7 +41,7 @@ export function rgbToHsv(r: number, g: number, b: number) {
   return { h: h * 360, s, v };
 }
 
-export function hsvToRgb(h: number, s: number, v: number): { r: number; g: number; b: number } {
+function hsvToRgb(h: number, s: number, v: number): { r: number; g: number; b: number } {
   h = (h % 360) / 60;
   const i = Math.floor(h);
   const f = h - i;
@@ -72,11 +67,8 @@ export function hsvToRgb(h: number, s: number, v: number): { r: number; g: numbe
 }
 
 
-// Wspólna paleta próbek: ten sam zestaw w panelu kolorów i w oknach, które otwierają wybierak
-let sharedPalette: string[] = DEFAULT_PALETTE_HEX;
-
 /**
- * Wybierak koloru (kwadrat S-V, pasek barwy, przezroczystość, próbki) - ten sam w głównym panelu kolorów
+ * Wybierak koloru (kwadrat S-V, pasek barwy, krycie, próbki) - ten sam w głównym panelu kolorów
  * i w małych panelach otwieranych z okien dialogowych.
  */
 export const ColorPickerBody: React.FC<{
@@ -87,11 +79,8 @@ export const ColorPickerBody: React.FC<{
   /** Zamiast kwadratu S-V i paska barwy: sześć pól R, G, B oraz H, S, V (z suwakami pod spodem). */
   fieldsMode?: boolean;
 }> = ({ color: currentColor, onChange: updateCurrentColor, onChangeSecondary, showAlpha = true, fieldsMode = false }) => {
-  const [palette, setPaletteState] = useState<string[]>(sharedPalette);
-  const setPalette = (p: string[]) => {
-    sharedPalette = p;
-    setPaletteState(p);
-  };
+  const { active: activePalette } = usePalettes();
+  const palette = activePalette.colors;
   const hexString = skColorToHex(currentColor);
   const hsv = rgbToHsv(currentColor.r, currentColor.g, currentColor.b);
   const [hue, setHue] = useState(hsv.h);
@@ -163,7 +152,7 @@ export const ColorPickerBody: React.FC<{
     });
   }, [currentColor, updateCurrentColor]);
 
-  // Obsługa paska Przezroczystości (Alpha)
+  // Obsługa paska Krycia (alfa koloru)
   const handleAlphaPointer = useCallback(
     (e: MouseEvent | React.MouseEvent) => {
       if (!alphaTrackRef.current) return;
@@ -221,9 +210,7 @@ export const ColorPickerBody: React.FC<{
 
   // Dodanie koloru do palety
   const addColorToPalette = () => {
-    if (!palette.includes(hexString)) {
-      setPalette([hexString, ...palette.slice(0, 31)]);
-    }
+    palettes.addColor(hexString);
   };
 
   return (
@@ -359,11 +346,11 @@ export const ColorPickerBody: React.FC<{
       </div>
       )}
 
-      {/* Suwak przezroczystości (Alpha / Krycie pędzla) */}
+      {/* Suwak krycia (alfa koloru = krycie pędzla) */}
       {showAlpha && (
       <div className="mb-2">
         <div className="flex justify-between text-[10px] text-[color:var(--h-999999,#999999)] mb-0.5">
-          <span>Przezroczystość:</span>
+          <span>Krycie:</span>
           <span className="font-mono text-[color:var(--h-cccccc,#cccccc)]">{Math.round((currentColor.a / 255) * 100)}%</span>
         </div>
         <div
@@ -397,7 +384,7 @@ export const ColorPickerBody: React.FC<{
       {/* Paleta próbek kolorów (kwadratowe próbki barw) */}
       <div className="border-t border-[color:var(--h-2a2a2a,#2a2a2a)] pt-1.5">
         <div className="flex items-center justify-between mb-1">
-          <span className="text-[10px] text-[color:var(--h-888888,#888888)]">Próbki barw</span>
+          <span className="text-[10px] text-[color:var(--h-888888,#888888)] truncate min-w-0" title={`Paleta: ${activePalette.name}`}>Próbki barw: <span className="text-[color:var(--h-bbbbbb,#bbbbbb)]">{activePalette.name}</span></span>
           <div className="flex items-center gap-1">
             <button
               type="button"
@@ -407,29 +394,25 @@ export const ColorPickerBody: React.FC<{
             >
               <Plus size={12} />
             </button>
-            <button
-              type="button"
-              onClick={() => setPalette(DEFAULT_PALETTE_HEX)}
-              title="Przywróć domyślną paletę"
-              className="w-6 h-5.5 flex items-center justify-center bg-[color:var(--h-282828,#282828)] border border-[color:var(--h-3e3e3e,#3e3e3e)] rounded transition-colors hover:bg-[color:var(--h-383838,#383838)] text-[color:var(--h-cccccc,#cccccc)] hover:text-[color:var(--t-white,#fff)] cursor-pointer"
-            >
-              <Palette size={12} />
-            </button>
+            <PaletteMenu />
           </div>
         </div>
 
-        <div className="grid grid-cols-8 gap-1">
-          {palette.slice(0, 32).map((c, i) => (
+        <div className="grid grid-cols-8 gap-1" data-testid="swatch-grid">
+          {palette.map((c, i) => (
             <div
               key={`swatch-${i}`}
-              onClick={() => updateCurrentColor(hexToSkColor(c, currentColor.a))}
+              onClick={(e) => {
+                if (e.shiftKey && !activePalette.builtin) palettes.removeColor(c);
+                else updateCurrentColor(hexToSkColor(c, currentColor.a));
+              }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 onChangeSecondary?.(hexToSkColor(c, currentColor.a));
               }}
-              className="w-full aspect-[2/1] rounded-xs border border-[color:var(--h-222222,#222222)] cursor-pointer hover:scale-110 hover:border-white transition-transform"
+              className="w-full aspect-[2/1] rounded-xs border border-[color:var(--h-222222,#222222)] cursor-pointer hover:border-white hover:outline hover:outline-1 hover:outline-white"
               style={{ backgroundColor: c }}
-              title={`${c} (LPM: kolor aktywny, PPM: kolor dodatkowy)`}
+              title={`${c} (LPM: kolor aktywny, PPM: kolor dodatkowy${activePalette.builtin ? '' : ', Shift+LPM: usuń z palety'})`}
             />
           ))}
         </div>

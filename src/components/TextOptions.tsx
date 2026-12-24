@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ToggleButton } from './ToggleButton.tsx';
-import React, { useEffect, useState } from 'react';
+import { Select } from './Select.tsx';
+import { FILL_ICONS } from "./icons.tsx";
+import { ToggleButton } from './Switches.tsx';
+import React from 'react';
 import {
   AlignCenter,
   AlignJustify,
@@ -18,7 +20,8 @@ import {
 } from 'lucide-react';
 import { LengthField, UnitLabel, useUnits } from './Units.tsx';
 import { ScrubField } from './ScrubField.tsx';
-import { getAllFontFamilies } from '../core/FontCatalog.ts';
+import { getAllFontFamilies, isFontAvailable, refreshFonts, useFontCatalog } from '../core/FontCatalog.ts';
+import { RefreshCw } from 'lucide-react';
 import {
   BLEND_MODES,
   SKBlendMode,
@@ -81,14 +84,27 @@ const TextOptionsInner: React.FC<TextOptionsProps & { fractionalUnits: boolean }
     { id: 'justify', title: 'Wyjustuj', icon: <AlignJustify size={12} /> },
   ];
 
+  const catalog = useFontCatalog();
   const fonts = getAllFontFamilies(settings.fontFamily);
+  // opcje listy czcionek budowane raz na zmianę listy (tysiące elementów <option> nie mogą powstawać przy każdym renderze paska)
+  const fontOptions = React.useMemo(
+    () =>
+      fonts.map((f) => (
+        <option key={f} value={f} style={{ fontFamily: f }}>
+          {isFontAvailable(f) ? f : `${f} (brak w systemie)`}
+        </option>
+      )),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [fonts, catalog.epoch, catalog.full]
+  );
+  const [fontMsg, setFontMsg] = React.useState('');
 
   return (
     <div className="flex items-center gap-3 flex-1 flex-shrink-0">
       {/* Czcionka */}
       <div className="flex items-center gap-1.5 flex-shrink-0">
         <label className={labelCls}>Czcionka:</label>
-        <select
+        <Select
           value={settings.fontFamily}
           onChange={(e) => {
             onChange({ fontFamily: e.target.value });
@@ -97,12 +113,28 @@ const TextOptionsInner: React.FC<TextOptionsProps & { fractionalUnits: boolean }
           className={`${inputCls} cursor-pointer w-40`}
           style={{ fontFamily: settings.fontFamily }}
         >
-          {fonts.map((f) => (
-            <option key={f} value={f} style={{ fontFamily: f }}>
-              {f}
-            </option>
-          ))}
-        </select>
+          {fontOptions}
+        </Select>
+        <button
+          type="button"
+          data-testid="fonts-refresh"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={async () => {
+            const r = await refreshFonts(true);
+            setFontMsg(r === 'limited' ? 'Dostępna tylko lista typowych czcionek' : r === 'changed' ? 'Lista czcionek zaktualizowana' : 'Brak nowych czcionek');
+            setTimeout(() => setFontMsg(''), 3500);
+          }}
+          title={
+            (catalog.full
+              ? 'Odśwież listę czcionek (po zainstalowaniu nowej czcionki w systemie)'
+              : 'Wczytaj wszystkie czcionki z systemu (przeglądarka poprosi o zgodę) i odśwież listę') + (fontMsg ? ` — ${fontMsg}` : '')
+          }
+          className={`w-5 h-5 shrink-0 flex items-center justify-center rounded border cursor-pointer ${
+            fontMsg ? 'border-[color:var(--h-007acc,#007acc)] text-white' : 'border-[color:var(--h-3e3e3e,#3e3e3e)] text-[color:var(--h-cccccc,#cccccc)]'
+          } bg-[color:var(--h-282828,#282828)] hover:bg-[color:var(--h-383838,#383838)] hover:text-[color:var(--t-white,#fff)]`}
+        >
+          <RefreshCw size={11} />
+        </button>
       </div>
 
       {/* Rozmiar */}
@@ -185,10 +217,25 @@ const TextOptionsInner: React.FC<TextOptionsProps & { fractionalUnits: boolean }
         <UnitLabel />
       </div>
 
+      {/* Tekst wzdłuż ścieżki: położenie na ścieżce */}
+      {settings.pathOffset !== undefined && (
+        <>
+          <div className="flex items-center gap-1 flex-shrink-0">
+            <label className={labelCls} title="Przesunięcie początku tekstu wzdłuż ścieżki">Przesunięcie:</label>
+            <ScrubField value={settings.pathOffset} min={-500} max={500} suffix="px" width={84} onChange={(v) => onChange({ pathOffset: Math.round(v) })} onEnter={onRequestFocus} />
+          </div>
+          <div className="flex items-center gap-1 flex-shrink-0">
+            <label className={labelCls} title="Odstęp linii bazowej od ścieżki (dodatni: nad ścieżką)">Od ścieżki:</label>
+            <ScrubField value={settings.pathGap ?? 0} min={-500} max={500} suffix="px" width={84} onChange={(v) => onChange({ pathGap: Math.round(v) })} onEnter={onRequestFocus} />
+          </div>
+        </>
+      )}
+
       {/* Wypełnienie liter */}
       <div className="flex items-center gap-1.5 flex-shrink-0">
         <label className={labelCls} title="Wypełnienie liter">Wypełnienie:</label>
-        <select
+        <Select
+          icons={FILL_ICONS}
           value={settings.fillMode}
           onChange={(e) => {
             const nextMode = e.target.value as ShapeFillMode;
@@ -204,7 +251,7 @@ const TextOptionsInner: React.FC<TextOptionsProps & { fractionalUnits: boolean }
           <option value="none">tylko obrys</option>
           <option value="primary">kolor główny</option>
           <option value="stroke-and-fill">kolor dodatkowy</option>
-        </select>
+        </Select>
       </div>
 
       {/* Obrys liter */}
@@ -236,7 +283,7 @@ const TextOptionsInner: React.FC<TextOptionsProps & { fractionalUnits: boolean }
       {/* Tryb mieszania */}
       <div className="flex items-center gap-1.5 flex-shrink-0">
         <label className={labelCls}>Mieszanie:</label>
-        <select
+        <Select
           value={settings.blendMode}
           onChange={(e) => {
             onChange({ blendMode: e.target.value as SKBlendMode });
@@ -249,7 +296,7 @@ const TextOptionsInner: React.FC<TextOptionsProps & { fractionalUnits: boolean }
               {mode.namePl}
             </option>
           ))}
-        </select>
+        </Select>
       </div>
     </div>
   );

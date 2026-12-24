@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { dialogOwnsKey } from '../core/dialogStack.ts';
-import React, { useEffect, useRef, useState } from 'react';
+import { useFormDialogKeys } from '../core/dialogStack.ts';
+import React, { useRef, useState } from 'react';
 import { ArrowDown, ArrowDownLeft, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUp, ArrowUpLeft, ArrowUpRight, Frame } from 'lucide-react';
 import { SizeFields } from './SizeFields.tsx';
 import { DialogWindow } from './DialogWindow.tsx';
@@ -62,27 +62,7 @@ export const CanvasSizeDialog: React.FC<Props> = ({ width, height, dpi, defaultU
     if (c.canOk) c.onApply({ width: c.wPx, height: c.hPx, ax: c.anchor.x / 2, ay: c.anchor.y / 2 });
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!dialogOwnsKey(e, 'canvas-dialog')) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        latest.current.onCancel();
-      } else if (e.key === 'Enter') {
-        const t = e.target as HTMLElement | null;
-        if (t instanceof HTMLSelectElement || t instanceof HTMLButtonElement) return;
-        if (t instanceof HTMLInputElement && t.type === 'text') setTimeout(submit, 0);
-        else {
-          e.preventDefault();
-          e.stopPropagation();
-          submit();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, []);
+  useFormDialogKeys('canvas-dialog', () => latest.current.onCancel(), submit);
 
   const shrinks = wPx < width || hPx < height;
 

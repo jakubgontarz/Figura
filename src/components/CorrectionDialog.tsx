@@ -3,14 +3,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Select } from './Select.tsx';
 import { dialogOwnsKey } from '../core/dialogStack.ts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DialogWindow } from './DialogWindow.tsx';
 import { ScrubField } from './ScrubField.tsx';
 import { CorrectionPresetsBar } from './CorrectionPresetsBar.tsx';
 import { hasPresetParams } from '../core/CorrectionPresets.ts';
+import { GradientEditor } from './StylesDialog.tsx';
+import { BUILTIN_GRADIENTS, loadUserGradients, gradientCss, sameStops } from '../core/GradientPresets.ts';
 import {
   ChannelId,
+  ChannelMixerParams,
+  ChannelMixerRow,
+  GradientMapParams,
+  SELECTIVE_RANGES,
+  SelectiveColorParams,
+  SelectiveColorRange,
+  SelectiveRangeId,
   ColorBalanceParams,
   ColorBalanceRange,
   Correction,
@@ -47,7 +57,7 @@ interface CorrectionDialogProps {
 
 const fmt = (v: number, decimals: number): string => (decimals > 0 ? v.toFixed(decimals) : String(Math.round(v)));
 
-export const SliderRow: React.FC<{
+const SliderRow: React.FC<{
   label: string;
   value: number;
   min: number;
@@ -462,6 +472,135 @@ const ColorBalanceEditor: React.FC<{ params: ColorBalanceParams; onChange: (p: C
 };
 
 // --------------------------------------------------------------------------------------------------------------
+// Kolory selektywne
+// --------------------------------------------------------------------------------------------------------------
+
+const SELECTIVE_TABS: { id: SelectiveRangeId; label: string; color: string }[] = [
+  { id: 'reds', label: 'Czerwienie', color: '#e53935' },
+  { id: 'yellows', label: 'Żółcie', color: '#e6c800' },
+  { id: 'greens', label: 'Zielenie', color: '#43a047' },
+  { id: 'cyans', label: 'Cyjany', color: '#00bcd4' },
+  { id: 'blues', label: 'Błękity', color: '#1e63e6' },
+  { id: 'magentas', label: 'Magenty', color: '#d500d5' },
+  { id: 'whites', label: 'Biele', color: '#eeeeee' },
+  { id: 'neutrals', label: 'Neutralne', color: '#999999' },
+  { id: 'blacks', label: 'Czernie', color: '#555555' },
+];
+
+const SelectiveColorEditor: React.FC<{ params: SelectiveColorParams; onChange: (p: SelectiveColorParams) => void }> = ({ params, onChange }) => {
+  const [range, setRange] = useState<SelectiveRangeId>('reds');
+  const r = params[range];
+  const set = (patch: Partial<SelectiveColorRange>) => onChange({ ...params, [range]: { ...r, ...patch } });
+  const touched = (id: SelectiveRangeId) => SELECTIVE_RANGES.includes(id) && Object.values(params[id]).some((v) => v !== 0);
+  return (
+    <div>
+      <div className="grid grid-cols-3 gap-1 mb-2" data-testid="selective-ranges">
+        {SELECTIVE_TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            data-testid={`selective-range-${t.id}`}
+            onClick={() => setRange(t.id)}
+            className={`h-5 text-[10.5px] rounded border cursor-pointer ${
+              range === t.id ? 'bg-[color:var(--h-10549c,#10549c)] border-[color:var(--h-2980b9,#2980b9)] text-white' : 'bg-[color:var(--h-282828,#282828)] border-[color:var(--h-3e3e3e,#3e3e3e)] text-[color:var(--h-cccccc,#cccccc)] hover:bg-[color:var(--h-333333,#333333)]'
+            }`}
+            style={range !== t.id ? { color: t.color } : undefined}
+          >
+            {t.label}
+            {touched(t.id) ? ' •' : ''}
+          </button>
+        ))}
+      </div>
+      <SliderRow label="Cyjan" value={r.cyan} min={-100} max={100} step={1} unit="%" defaultValue={0} trackStyle="linear-gradient(to right, #e53935, #555, #00d5d5)" onChange={(v) => set({ cyan: v })} />
+      <SliderRow label="Magenta" value={r.magenta} min={-100} max={100} step={1} unit="%" defaultValue={0} trackStyle="linear-gradient(to right, #43a047, #555, #d500d5)" onChange={(v) => set({ magenta: v })} />
+      <SliderRow label="Żółty" value={r.yellow} min={-100} max={100} step={1} unit="%" defaultValue={0} trackStyle="linear-gradient(to right, #1e63e6, #555, #e6c800)" onChange={(v) => set({ yellow: v })} />
+      <SliderRow label="Czarny" value={r.black} min={-100} max={100} step={1} unit="%" defaultValue={0} trackStyle="linear-gradient(to right, #eee, #555, #000)" onChange={(v) => set({ black: v })} />
+      <Tabs
+        tabs={[
+          { id: 'relative', label: 'Względnie' },
+          { id: 'absolute', label: 'Bezwzględnie' },
+        ]}
+        value={params.mode}
+        onChange={(id) => onChange({ ...params, mode: id as SelectiveColorParams['mode'] })}
+      />
+      <div className="text-[10px] text-[color:var(--h-888888,#888888)]">
+        Względnie: zmiana proporcjonalna do ilości farby w pikselu. Bezwzględnie: stała zmiana ilości farby.
+      </div>
+    </div>
+  );
+};
+
+// --------------------------------------------------------------------------------------------------------------
+// Mikser kanałów
+// --------------------------------------------------------------------------------------------------------------
+
+type MixerOut = 'red' | 'green' | 'blue' | 'gray';
+
+const ChannelMixerEditor: React.FC<{ params: ChannelMixerParams; onChange: (p: ChannelMixerParams) => void }> = ({ params, onChange }) => {
+  const [out, setOut] = useState<MixerOut>('red');
+  const active: MixerOut = params.monochrome ? 'gray' : out === 'gray' ? 'red' : out;
+  const row = params[active];
+  const set = (patch: Partial<ChannelMixerRow>) => onChange({ ...params, [active]: { ...row, ...patch } });
+  const sum = row.red + row.green + row.blue;
+  return (
+    <div>
+      <CheckRow label="Monochromatyczny (jeden kanał szary)" checked={params.monochrome} onChange={(v) => onChange({ ...params, monochrome: v })} />
+      {!params.monochrome && (
+        <>
+          <div className="text-[10.5px] text-[color:var(--h-bbbbbb,#bbbbbb)] mb-1">Kanał wyjściowy</div>
+          <Tabs
+            tabs={[
+              { id: 'red', label: 'Czerwony', color: 'var(--c-ch-r, #ff7b72)' },
+              { id: 'green', label: 'Zielony', color: 'var(--c-ch-g, #7ee787)' },
+              { id: 'blue', label: 'Niebieski', color: 'var(--c-ch-b, #79c0ff)' },
+            ]}
+            value={active}
+            onChange={(id) => setOut(id as MixerOut)}
+          />
+        </>
+      )}
+      <SliderRow label="Czerwony" value={row.red} min={-200} max={200} step={1} unit="%" defaultValue={active === 'red' ? 100 : active === 'gray' ? 40 : 0} trackStyle="linear-gradient(to right, #333, #e53935)" onChange={(v) => set({ red: v })} />
+      <SliderRow label="Zielony" value={row.green} min={-200} max={200} step={1} unit="%" defaultValue={active === 'green' ? 100 : active === 'gray' ? 40 : 0} trackStyle="linear-gradient(to right, #333, #43a047)" onChange={(v) => set({ green: v })} />
+      <SliderRow label="Niebieski" value={row.blue} min={-200} max={200} step={1} unit="%" defaultValue={active === 'blue' ? 100 : active === 'gray' ? 20 : 0} trackStyle="linear-gradient(to right, #333, #1e63e6)" onChange={(v) => set({ blue: v })} />
+      <SliderRow label="Stała" value={row.constant} min={-100} max={100} step={1} unit="%" defaultValue={0} onChange={(v) => set({ constant: v })} />
+      <div className="text-[10px] text-[color:var(--h-888888,#888888)]" data-testid="mixer-sum">
+        Suma: {sum}%{sum !== 100 ? (sum > 100 ? ' (jaśniej)' : ' (ciemniej)') : ''}
+      </div>
+    </div>
+  );
+};
+
+// --------------------------------------------------------------------------------------------------------------
+// Mapa gradientu
+// --------------------------------------------------------------------------------------------------------------
+
+const GradientMapEditor: React.FC<{ params: GradientMapParams; onChange: (p: GradientMapParams) => void }> = ({ params, onChange }) => {
+  const presets = useMemo(() => [...BUILTIN_GRADIENTS.filter((g) => !g.stops.some((s) => s.alpha < 100)), ...loadUserGradients()], []);
+  const shown = params.reverse ? params.stops.map((s) => ({ ...s, pos: 100 - s.pos })) : params.stops;
+  return (
+    <div>
+      <div className="text-[10.5px] text-[color:var(--h-bbbbbb,#bbbbbb)] mb-1">Cienie → światła</div>
+      <div className="h-4 rounded border border-[color:var(--h-444444,#444444)] mb-2" data-testid="gradmap-preview" style={{ backgroundImage: gradientCss(shown.map((s) => ({ ...s, alpha: 100 }))) }} />
+      <div className="grid grid-cols-6 gap-1 mb-2" data-testid="gradmap-presets">
+        {presets.map((g) => (
+          <button
+            key={g.id}
+            type="button"
+            title={g.name}
+            data-testid={`gradmap-preset-${g.id}`}
+            onClick={() => onChange({ ...params, stops: g.stops.map((s) => ({ ...s, alpha: 100 })) })}
+            className={`h-4 rounded border cursor-pointer ${sameStops(params.stops, g.stops) ? 'border-white' : 'border-[color:var(--h-444444,#444444)]'}`}
+            style={{ backgroundImage: gradientCss(g.stops.map((s) => ({ ...s, alpha: 100 }))) }}
+          />
+        ))}
+      </div>
+      <GradientEditor stops={params.stops} onChange={(stops) => onChange({ ...params, stops })} hideAlpha />
+      <CheckRow label="Odwróć gradient" checked={params.reverse} onChange={(v) => onChange({ ...params, reverse: v })} />
+    </div>
+  );
+};
+
+// --------------------------------------------------------------------------------------------------------------
 // Kontrolki generowane z opisu
 // --------------------------------------------------------------------------------------------------------------
 
@@ -496,7 +635,7 @@ const GenericControls: React.FC<{
       return (
         <div key={c.key} className="mb-2">
           <label className="block text-[10.5px] text-[color:var(--h-bbbbbb,#bbbbbb)] mb-0.5">{c.label}</label>
-          <select
+          <Select
             value={params[c.key]}
             onChange={(e) => onChange({ ...params, [c.key]: e.target.value })}
             className="w-full h-6 bg-[color:var(--h-222222,#222222)] border border-[color:var(--h-444444,#444444)] rounded px-1.5 text-[10.5px] text-[color:var(--t-white,#fff)] focus:outline-none focus:border-[color:var(--h-007acc,#007acc)] cursor-pointer"
@@ -506,7 +645,7 @@ const GenericControls: React.FC<{
                 {o.label}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
       );
     })}
@@ -585,6 +724,12 @@ export const CorrectionDialog: React.FC<CorrectionDialogProps> = ({
           <CurvesEditor params={params as CurvesParams} histogram={histogram} onChange={update} />
         ) : def.editor === 'colorBalance' ? (
           <ColorBalanceEditor params={params as ColorBalanceParams} onChange={update} />
+        ) : def.editor === 'selectiveColor' ? (
+          <SelectiveColorEditor params={params as SelectiveColorParams} onChange={update} />
+        ) : def.editor === 'channelMixer' ? (
+          <ChannelMixerEditor params={params as ChannelMixerParams} onChange={update} />
+        ) : def.editor === 'gradientMap' ? (
+          <GradientMapEditor params={params as GradientMapParams} onChange={update} />
         ) : (
           <GenericControls controls={def.controls ?? []} params={params as Record<string, any>} defaults={defaults} onChange={update} />
         )}

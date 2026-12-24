@@ -37,6 +37,20 @@ export interface OpenedFile {
   modified?: number;
 }
 
+/** Wywołanie własnej komendy Rust (Tauri 2: `window.__TAURI__.core.invoke`). */
+export async function invoke<R = any>(cmd: string, args?: AnyRec): Promise<R> {
+  const inv = T()?.core?.invoke;
+  if (typeof inv !== 'function') throw new Error('Brak Tauri');
+  return inv(cmd, args) as Promise<R>;
+}
+
+/** Wywołanie komendy Rust z surowymi bajtami w treści (bez serializacji do JSON: duże dane idą wprost). */
+export async function invokeRaw<R = any>(cmd: string, bytes: ArrayBuffer | Uint8Array): Promise<R> {
+  const inv = T()?.core?.invoke;
+  if (typeof inv !== 'function') throw new Error('Brak Tauri');
+  return inv(cmd, bytes, { headers: {} }) as Promise<R>;
+}
+
 const baseName = (p: string) => p.replace(/^.*[\\/]/, '');
 
 const toAccept = (filters: FileFilter[]): Record<string, string[]> => {
@@ -44,7 +58,7 @@ const toAccept = (filters: FileFilter[]): Record<string, string[]> => {
   for (const f of filters) {
     for (const e of f.extensions) {
       const ext = '.' + e.replace(/^\./, '');
-      const mime = ext === '.fig' ? 'application/json' : ext === '.png' ? 'image/png' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : ext === '.bmp' ? 'image/bmp' : ext === '.gif' ? 'image/gif' : 'application/octet-stream';
+      const mime = ext === '.ryc' ? 'application/json' : ext === '.png' ? 'image/png' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : ext === '.bmp' ? 'image/bmp' : ext === '.gif' ? 'image/gif' : 'application/octet-stream';
       (accept[mime] ||= []).push(ext);
     }
   }
@@ -107,6 +121,30 @@ async function readPath(p: string): Promise<OpenedFile> {
   return { ref: { name: baseName(p), path: p }, data, modified };
 }
 
+/** Odczyt plików ze ścieżek (np. z argumentów uruchomienia). Pliki, których nie da się odczytać, są pomijane. */
+export async function readPaths(paths: string[]): Promise<OpenedFile[]> {
+  const out: OpenedFile[] = [];
+  for (const p of paths) {
+    try {
+      out.push(await readPath(p));
+    } catch (e) {
+      console.warn('Figura: nie udało się odczytać pliku', p, e);
+    }
+  }
+  return out;
+}
+
+/**
+ * Rodzaj błędu odczytu pliku w Tauri: 'forbidden' = ścieżka poza zakresem `fs` (patrz TAURI.md, „fs:scope”),
+ * 'notfound' = pliku nie ma (przeniesiony / usunięty / odłączony dysk), 'other' = reszta.
+ */
+export function fsErrorKind(err: unknown): 'forbidden' | 'notfound' | 'other' {
+  const m = String((err as { message?: unknown } | null)?.message ?? err ?? '').toLowerCase();
+  if (/forbidden|not allowed|scope|permission|denied|access is denied|odmowa/.test(m)) return 'forbidden';
+  if (/not found|no such file|cannot find|can't find|os error (2|3)\b|nie można odnaleźć|nie można znaleźć/.test(m)) return 'notfound';
+  return 'other';
+}
+
 /** Odczyt pliku z zapamiętanego odnośnika (lista „Najnowsze”). W przeglądarce może poprosić o zgodę. */
 export async function readRef(ref: FileRef): Promise<OpenedFile | null> {
   if (ref.path && T()?.fs) return readPath(ref.path);
@@ -138,11 +176,23 @@ export async function pickFileNear(path: string, filters: FileFilter[]): Promise
 export const canWriteInPlace = (ref: FileRef | null | undefined): boolean => !!ref && !!(ref.path || ref.handle);
 
 /**
+ * Dane do zapisu: gotowe bajty albo funkcja, która je dopiero wytwarza. Funkcja jest wywoływana PO zatwierdzeniu okna
+ * „Zapisz jako” (albo od razu, gdy okno się nie pokazuje), więc kosztowne kodowanie dużego obrazu nie opóźnia okna
+ * i nie jest marnowane, gdy użytkownik anuluje.
+ */
+export type SaveData = Uint8Array | Blob | (() => Promise<Uint8Array | Blob>);
+
+async function resolveSaveData(data: SaveData): Promise<Uint8Array> {
+  const v = typeof data === 'function' ? await data() : data;
+  return v instanceof Blob ? new Uint8Array(await v.arrayBuffer()) : v;
+}
+
+/**
  * Zapisuje plik. Gdy `ref` ma ścieżkę lub uchwyt i `askWhere` jest fałszem, nadpisuje ten plik; w przeciwnym razie pokazuje okno
  * „Zapisz jako”. Zwraca nowy odnośnik albo null po anulowaniu. W przeglądarce bez File System Access API plik jest pobierany.
+ * `data` może być funkcją (patrz `SaveData`): wtedy dane powstają dopiero po wyborze miejsca zapisu.
  */
-export async function saveFile(data: Uint8Array | Blob, suggestedName: string, filters: FileFilter[], ref: FileRef | null, askWhere: boolean): Promise<FileRef | null> {
-  const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
+export async function saveFile(data: SaveData, suggestedName: string, filters: FileFilter[], ref: FileRef | null, askWhere: boolean): Promise<FileRef | null> {
   const t = T();
   if (t?.dialog && t?.fs) {
     let path: string | null | undefined = !askWhere ? ref?.path : undefined;
@@ -151,27 +201,30 @@ export async function saveFile(data: Uint8Array | Blob, suggestedName: string, f
       path = (await t.dialog.save({ defaultPath: def, filters })) as string | null;
       if (!path) return null;
     }
-    await t.fs.writeFile(path, bytes);
+    await t.fs.writeFile(path, await resolveSaveData(data));
     return { name: baseName(path), path };
   }
   const w = window as any;
   if (typeof w.showSaveFilePicker === 'function') {
+    let handle: any;
     try {
-      let handle = !askWhere ? ref?.handle : undefined;
+      handle = !askWhere ? ref?.handle : undefined;
       if (handle && handle.requestPermission && (await handle.requestPermission({ mode: 'readwrite' })) !== 'granted') handle = undefined;
       if (!handle) {
+        // okno wyboru pokazujemy PRZED kodowaniem: po długim kodowaniu przeglądarka mogłaby je odrzucić (brak aktywacji użytkownika)
         handle = await w.showSaveFilePicker({ suggestedName, types: filters.map((f) => ({ description: f.name, accept: toAccept([f]) })) });
       }
-      const wr = await handle.createWritable();
-      await wr.write(bytes);
-      await wr.close();
-      return { name: handle.name, handle };
     } catch (e: any) {
       if (e?.name === 'AbortError') return null;
       throw e;
     }
+    const bytes = await resolveSaveData(data);
+    const wr = await handle.createWritable();
+    await wr.write(bytes);
+    await wr.close();
+    return { name: handle.name, handle };
   }
-  downloadBytes(bytes, suggestedName);
+  downloadBytes(await resolveSaveData(data), suggestedName);
   return { name: suggestedName };
 }
 
@@ -185,9 +238,6 @@ export function downloadBytes(bytes: Uint8Array | Blob, name: string): void {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
-
-/** Czy zapis „w to samo miejsce” w ogóle jest możliwy w tym środowisku (Tauri lub Chromium z File System Access API). */
-export const supportsNativeSave = (): boolean => !!(T()?.dialog && T()?.fs) || typeof (window as any).showSaveFilePicker === 'function';
 
 // --------------------------------------------------------------------------------------------------------------
 // Schowek
@@ -345,4 +395,133 @@ export function printHtml(html: string): Promise<void> {
       });
     }
   });
+}
+
+// --------------------------------------------------------------------------------------------------------------
+// Skojarzenie plików .ryc i uruchamianie z pliku (Windows, Tauri; komendy Rust z src-tauri/src/file_assoc.rs)
+// --------------------------------------------------------------------------------------------------------------
+
+/** Stan skojarzenia plików `.ryc` z programem (zwraca komenda Rust `file_assoc_status`). */
+export interface FileAssocStatus {
+  /** Komendy działają (Windows) */
+  available: boolean;
+  /** `.ryc` otwiera się w Figurze */
+  associated: boolean;
+  /** Zarejestrowany jest dostawca miniaturek */
+  thumbnails: boolean;
+  /** Skojarzenie wskazuje inną kopię programu (np. po przeniesieniu pliku exe) */
+  stale: boolean;
+  /** Ten exe zawiera bibliotekę miniaturek */
+  hasThumbsDll: boolean;
+}
+
+export const fileAssoc = {
+  /** Czy skojarzenie plików ma sens w tym środowisku (aplikacja Tauri w Windows z komendami Rust). */
+  supported: (): boolean => isTauri() && typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent) && typeof T()?.core?.invoke === 'function',
+  /** Stan skojarzenia; null, gdy komenda nie istnieje (np. nie dodano jej w Rust) albo to nie Windows. */
+  status: async (): Promise<FileAssocStatus | null> => {
+    try {
+      const s: FileAssocStatus = await invoke('file_assoc_status');
+      return s?.available ? s : null;
+    } catch {
+      return null;
+    }
+  },
+  /** Kojarzy pliki i rejestruje miniaturki. Rzuca wyjątek z opisem błędu. */
+  register: async (): Promise<FileAssocStatus> => invoke('file_assoc_register').catch((e) => Promise.reject(new Error(String((e as any)?.message ?? e)))),
+  /** Usuwa skojarzenie i miniaturki. */
+  unregister: async (): Promise<FileAssocStatus> => invoke('file_assoc_unregister').catch((e) => Promise.reject(new Error(String((e as any)?.message ?? e)))),
+};
+
+/** Pliki, którymi uruchomiono program (podwójne kliknięcie w Eksploratorze). Pusta lista poza Tauri. */
+export async function launchFiles(): Promise<OpenedFile[]> {
+  if (!(isTauri() && T()?.fs)) return [];
+  try {
+    const paths: string[] = await invoke('launch_files');
+    return await readPaths(Array.isArray(paths) ? paths : []);
+  } catch {
+    return []; // brak komendy `launch_files`: program działa jak dotąd
+  }
+}
+
+/**
+ * Pliki przysłane przez drugą kopię programu (wtyczka single-instance emituje zdarzenie `figura-open-files`, gdy użytkownik
+ * dwukrotnie kliknie kolejny plik `.ryc`). Zwraca funkcję odpinającą.
+ */
+export function onOpenFilesRequest(cb: (files: OpenedFile[]) => void): () => void {
+  const ev = T()?.event;
+  if (!ev?.listen) return () => {};
+  let un: (() => void) | null = null;
+  let dead = false;
+  Promise.resolve(
+    ev.listen('figura-open-files', (e: { payload?: unknown }) => {
+      const paths = Array.isArray(e?.payload) ? (e.payload as string[]) : [];
+      void readPaths(paths).then((files) => files.length && cb(files));
+    })
+  ).then((u: () => void) => (dead ? u() : (un = u)));
+  return () => {
+    dead = true;
+    un?.();
+  };
+}
+
+// --------------------------------------------------------------------------------------------------------------
+// Lista zainstalowanych aplikacji Windows i odinstalowanie (komendy Rust z src-tauri/src/uninstall.rs)
+// --------------------------------------------------------------------------------------------------------------
+
+/** Stan wpisu Figury na liście zainstalowanych aplikacji (komenda Rust `app_install_status`). */
+export interface AppInstallStatus {
+  available: boolean;
+  /** Figura jest na liście (Ustawienia Windows → Aplikacje) */
+  registered: boolean;
+  /** Wpis wskazuje inną ścieżkę exe albo starą wersję */
+  stale: boolean;
+}
+
+const errMsg = (e: unknown): Error => new Error(String((e as any)?.message ?? e));
+
+export const appInstall = {
+  status: async (): Promise<AppInstallStatus | null> => {
+    try {
+      const s: AppInstallStatus = await invoke('app_install_status');
+      return s?.available ? s : null;
+    } catch {
+      return null;
+    }
+  },
+  /** Dodaje Figurę do listy zainstalowanych aplikacji (bez administratora). */
+  register: (): Promise<AppInstallStatus> => invoke<AppInstallStatus>('app_install_register').catch((e) => Promise.reject(errMsg(e))),
+  /** Usuwa Figurę z listy zainstalowanych aplikacji (sam program i pliki zostają). */
+  unregister: (): Promise<AppInstallStatus> => invoke<AppInstallStatus>('app_install_unregister').catch((e) => Promise.reject(errMsg(e))),
+  /** Przy starcie: jeśli wpis już jest, ale wskazuje inne miejsce / wersję, po cichu go poprawia. Nigdy nie dodaje nowego wpisu. */
+  refresh: async (): Promise<void> => {
+    try {
+      await invoke('app_install_refresh');
+    } catch {
+      /* brak komendy: bez zmian */
+    }
+  },
+  /** Czy program uruchomiono z `--uninstall` (przycisk „Odinstaluj” w ustawieniach Windows). */
+  isUninstallLaunch: async (): Promise<boolean> => {
+    try {
+      return !!(await invoke<boolean>('is_uninstall_launch'));
+    } catch {
+      return false;
+    }
+  },
+  /** Odinstalowuje program: usuwa wpisy, opcjonalnie ustawienia i dane, na końcu exe, i kończy działanie. */
+  uninstall: (removeData: boolean): Promise<void> => invoke<void>('app_uninstall', { removeData }).catch((e) => Promise.reject(errMsg(e))),
+};
+
+/** Użytkownik kliknął „Odinstaluj”, gdy program już działał (druga kopia przysyła zdarzenie `figura-uninstall`). */
+export function onUninstallRequest(cb: () => void): () => void {
+  const ev = T()?.event;
+  if (!ev?.listen) return () => {};
+  let un: (() => void) | null = null;
+  let dead = false;
+  Promise.resolve(ev.listen('figura-uninstall', () => cb())).then((u: () => void) => (dead ? u() : (un = u)));
+  return () => {
+    dead = true;
+    un?.();
+  };
 }

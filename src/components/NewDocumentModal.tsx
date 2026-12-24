@@ -3,12 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { dialogOwnsKey } from '../core/dialogStack.ts';
-import React, { useEffect, useState } from 'react';
+import { Select } from './Select.tsx';
+import { useFormDialogKeys } from '../core/dialogStack.ts';
+import React, { useEffect, useRef, useState } from 'react';
 import { DialogWindow } from './DialogWindow.tsx';
 import { ScrubField } from './ScrubField.tsx';
-import { X, FileImage, Link2, Link2Off, RotateCw } from 'lucide-react';
+import { FileImage, Link2, Link2Off, RotateCw, Star } from 'lucide-react';
 import { settings } from '../core/Settings.ts';
+import { GraphicEngine } from '../core/GraphicEngine.ts';
+import { favorites, useFavoriteFormats } from '../core/FavoriteFormats.ts';
 import { DPI_CHOICES, LENGTH_UNITS, LengthUnit, MM_PER_INCH, MM_PRESETS, PIXEL_PRESETS, UNIT_LABEL, pxToUnit, unitToPx } from '../core/Units.ts';
 
 interface NewDocumentModalProps {
@@ -20,7 +23,8 @@ interface NewDocumentModalProps {
   defaultUnit?: LengthUnit;
 }
 
-const MAX_PX = 8000;
+/** Największy bok (px): ten sam limit co przy zmianie rozmiaru obrazu i płótna (`GraphicEngine.checkDocSize`). */
+const MAX_PX = GraphicEngine.MAX_DOC_SIDE;
 const MIN_PX = 1;
 type Unit = LengthUnit;
 
@@ -37,7 +41,7 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
   isOpen,
   onClose,
   onCreate,
-  defaultTitle = 'obraz2.fig',
+  defaultTitle = 'obraz2.ryc',
   defaultUnit = 'px',
 }) => {
   const [title, setTitle] = useState(defaultTitle);
@@ -48,11 +52,15 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
   const [height, setHeight] = useState(defaultUnit === 'px' ? '600' : fmt(mmTo(297, defaultUnit), defaultUnit));
   const [lock, setLock] = useState(false);
   const [preset, setPreset] = useState(defaultUnit === 'px' ? 'p800' : 'a4');
+  /** Nazwa nadawana formatowi przy dodawaniu do ulubionych (opcjonalna) */
+  const [favName, setFavName] = useState('');
+  useFavoriteFormats(); // odświeża okno, gdy lista ulubionych się zmieni (np. po dodaniu)
 
   // po otwarciu okna: jednostki i wartości domyślne zgodne z trybem programu
   useEffect(() => {
     if (!isOpen) return;
     setTitle(defaultTitle);
+    setFavName('');
     setUnit(defaultUnit);
     if (defaultUnit !== 'px') {
       setDpi(300);
@@ -69,19 +77,11 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
-  // Esc zamyka okno
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (!dialogOwnsKey(e, 'new-dialog')) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [isOpen, onClose]);
+  // Esc zamyka okno, Enter tworzy dokument (jak w pozostałych oknach)
+  const submitRef = useRef<() => void>(() => {});
+  /** Ustawiana przez pole nazwy ulubionego: Enter w nim dodaje do ulubionych i nie tworzy dokumentu */
+  const skipCreateRef = useRef(false);
+  useFormDialogKeys('new-dialog', onClose, () => submitRef.current(), false, isOpen);
 
   if (!isOpen) return null;
 
@@ -93,9 +93,21 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
   const h = num(height, unit === 'px' ? 600 : mmTo(297, unit));
   const wPx = Math.round(unitToPx(w, unit, dpi));
   const hPx = Math.round(unitToPx(h, unit, dpi));
-  const tooBig = wPx > MAX_PX || hPx > MAX_PX;
+  const sizeErr = GraphicEngine.checkDocSize(wPx, hPx);
+  const tooBig = wPx > MAX_PX || hPx > MAX_PX || (wPx >= MIN_PX && hPx >= MIN_PX && !!sizeErr);
   const tooSmall = wPx < MIN_PX || hPx < MIN_PX;
   const other = unit === 'px' ? `${pxToUnit(wPx, 'mm', dpi).toFixed(2)} × ${pxToUnit(hPx, 'mm', dpi).toFixed(2)} mm` : `${wPx} × ${hPx} px`;
+
+  // ulubiony format = wymiary w bieżącej jednostce (zaokrąglone tak jak w polach) + jednostka + dpi
+  const favKey = { width: Number(fmt(w, unit)), height: Number(fmt(h, unit)), unit, dpi };
+  const favExisting = favorites.find(favKey);
+  const toggleFavorite = () => {
+    if (favExisting) favorites.remove(favExisting.id);
+    else {
+      favorites.add({ ...favKey, name: favName });
+      setFavName('');
+    }
+  };
 
   const switchUnit = (u: Unit) => {
     if (u === unit) return;
@@ -148,18 +160,23 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
     }
   };
 
+  const create = () => {
+    if (skipCreateRef.current) {
+      skipCreateRef.current = false;
+      return;
+    }
+    if (tooBig || tooSmall) return;
+    const cleanTitle = title.trim() || 'obraz.ryc';
+    onCreate(/\.ryc$/i.test(cleanTitle) ? cleanTitle : `${cleanTitle}.ryc`, wPx, hPx, dpi);
+    onClose();
+  };
+  submitRef.current = create;
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (tooBig || tooSmall) return;
-    const cleanTitle = title.trim() || 'obraz.fig';
-    onCreate(cleanTitle.endsWith('.fig') ? cleanTitle : `${cleanTitle}.fig`, wPx, hPx, dpi);
-    onClose();
+    create();
   };
 
   const presets = unit === 'px' ? PIXEL_PRESETS : MM_PRESETS;
-  const field =
-    'w-full bg-[color:var(--h-121212,#121212)] border border-[color:var(--h-444444,#444444)] rounded px-2.5 py-1.5 text-[color:var(--t-white,#fff)] text-center focus:outline-none focus:border-[color:var(--h-007acc,#007acc)]';
-
   return (
     <DialogWindow
       width={448}
@@ -173,7 +190,14 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
         </>
       }
     >
-        <form onSubmit={handleSubmit} className="p-4 space-y-3">
+        <form
+          onSubmit={handleSubmit}
+          // Enter w polu tworzy dokument przez useFormDialogKeys; domyślne wysłanie formularza dałoby drugie utworzenie
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && e.target instanceof HTMLInputElement) e.preventDefault();
+          }}
+          className="p-4 space-y-3"
+        >
           <div>
             <label className="block text-[11px] text-[color:var(--h-aaaaaa,#aaaaaa)] mb-1">Nazwa pliku:</label>
             <input
@@ -203,7 +227,7 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
             </div>
             <div>
               <label className="block text-[11px] text-[color:var(--h-aaaaaa,#aaaaaa)] mb-1">Rozmiar domyślny:</label>
-              <select
+              <Select
                 value={preset}
                 onChange={(e) => applyPreset(e.target.value)}
                 className="w-full h-[30px] bg-[color:var(--h-121212,#121212)] border border-[color:var(--h-444444,#444444)] rounded px-2 text-[color:var(--t-white,#fff)] focus:outline-none focus:border-[color:var(--h-007acc,#007acc)]"
@@ -214,7 +238,7 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
                     {p.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
           </div>
 
@@ -280,7 +304,7 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
               <label className="block text-[11px] text-[color:var(--h-aaaaaa,#aaaaaa)] mb-1">Rozdzielczość (dpi):</label>
               <div className="flex gap-1">
                 <ScrubField value={dpi} min={1} max={2400} curve={2} width={80} tall onChange={setDpi} />
-                <select
+                <Select
                   value=""
                   onChange={(e) => e.target.value && setDpi(parseInt(e.target.value, 10))}
                   className="flex-1 h-[30px] bg-[color:var(--h-121212,#121212)] border border-[color:var(--h-444444,#444444)] rounded px-1 text-[color:var(--t-white,#fff)] focus:outline-none focus:border-[color:var(--h-007acc,#007acc)]"
@@ -291,7 +315,7 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
                       {d}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
             <div className="text-[11px] text-[color:var(--h-9a9a9a,#9a9a9a)] pb-1.5">
@@ -301,9 +325,41 @@ export const NewDocumentModal: React.FC<NewDocumentModalProps> = ({
 
           {(tooBig || tooSmall) && (
             <div className="text-[11px] text-[color:var(--c-err,#ff8a8a)]">
-              {tooBig ? `Obraz jest za duży (najwyżej ${MAX_PX} px na bok przy tej rozdzielczości: ${wPx} × ${hPx} px).` : `Obraz jest za mały (co najmniej ${MIN_PX} px na bok).`}
+              {tooBig ? `Obraz jest za duży (${sizeErr ?? `najwyżej ${MAX_PX} px na bok`}; przy tej rozdzielczości: ${wPx} × ${hPx} px).` : `Obraz jest za mały (co najmniej ${MIN_PX} px na bok).`}
             </div>
           )}
+
+          <div className="flex items-center gap-2" data-testid="newdoc-fav-row">
+            <input
+              type="text"
+              data-testid="newdoc-fav-name"
+              value={favExisting ? favExisting.name ?? '' : favName}
+              disabled={!!favExisting}
+              maxLength={60}
+              onChange={(e) => setFavName(e.target.value)}
+              onKeyDown={(e) => {
+                // Enter w tym polu dodaje do ulubionych, a nie tworzy dokumentu (domyślna obsługa Enter w oknie)
+                if (e.key !== 'Enter') return;
+                e.preventDefault();
+                e.stopPropagation();
+                skipCreateRef.current = true; // okno woła `create` po Enter przez setTimeout(0): to jedno wywołanie ma zostać pominięte
+                if (!favExisting && !tooBig && !tooSmall) toggleFavorite();
+              }}
+              placeholder="Nazwa formatu (opcjonalnie)"
+              className="flex-1 min-w-0 h-[30px] bg-[color:var(--h-121212,#121212)] border border-[color:var(--h-444444,#444444)] rounded px-2.5 text-[color:var(--t-white,#fff)] placeholder:text-[color:var(--h-777777,#777777)] disabled:opacity-60 focus:outline-none focus:border-[color:var(--h-007acc,#007acc)]"
+            />
+            <button
+              type="button"
+              data-testid="newdoc-fav"
+              disabled={tooBig || tooSmall}
+              onClick={toggleFavorite}
+              title={favExisting ? 'Ten format jest w ulubionych (kliknij, aby usunąć)' : 'Zapamiętaj ten rozmiar, jednostkę i rozdzielczość na ekranie powitalnym'}
+              className={`h-[30px] px-2.5 flex items-center gap-1.5 rounded border text-xs whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${favExisting ? 'bg-[color:var(--h-094771,#094771)] border-[color:var(--h-007acc,#007acc)] text-white' : 'bg-[color:var(--h-2a2a2a,#2a2a2a)] border-[color:var(--h-444444,#444444)] text-[color:var(--h-cccccc,#cccccc)] hover:bg-[color:var(--h-3a3a3a,#3a3a3a)]'}`}
+            >
+              <Star size={13} fill={favExisting ? 'currentColor' : 'none'} />
+              {favExisting ? 'Usuń z ulubionych' : 'Dodaj do ulubionych'}
+            </button>
+          </div>
 
           <div className="flex justify-end gap-2 pt-2 border-t border-[color:var(--h-333333,#333333)]">
             <button type="button" onClick={onClose} className="px-3 py-1.5 bg-[color:var(--h-2d2d2d,#2d2d2d)] hover:bg-[color:var(--h-3d3d3d,#3d3d3d)] rounded text-xs text-[color:var(--h-cccccc,#cccccc)]">

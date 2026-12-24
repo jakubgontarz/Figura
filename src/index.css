@@ -22,3 +22,52 @@ html, body, #root { background: var(--h-1e1e1e, #1e1e1e); }
   --h-777777: #aab8c4;
   color: #ffffff;
 }
+
+/* Suwaki przewijania: natywne ukryte, rysuje je src/core/OverlayScrollbars.ts (cienkie, nie zwężają zawartości) */
+* {
+  scrollbar-width: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+}
+.ovsb-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2147483000;
+}
+.ovsb-bar {
+  position: fixed;
+  pointer-events: auto;
+  touch-action: none;
+}
+.ovsb-bar:hover,
+.ovsb-bar.ovsb-drag {
+  background: color-mix(in srgb, var(--h-dddddd, #dddddd) 8%, transparent);
+}
+.ovsb-thumb {
+  position: absolute;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--h-dddddd, #dddddd) 38%, transparent);
+  transition: width 0.12s, height 0.12s, background-color 0.12s;
+}
+.ovsb-y .ovsb-thumb {
+  right: 1px;
+  width: 2px;
+}
+.ovsb-x .ovsb-thumb {
+  bottom: 1px;
+  height: 2px;
+}
+.ovsb-y:hover .ovsb-thumb,
+.ovsb-y.ovsb-drag .ovsb-thumb {
+  width: 11px;
+}
+.ovsb-x:hover .ovsb-thumb,
+.ovsb-x.ovsb-drag .ovsb-thumb {
+  height: 11px;
+}
+.ovsb-bar:hover .ovsb-thumb,
+.ovsb-bar.ovsb-drag .ovsb-thumb {
+  background: color-mix(in srgb, var(--h-dddddd, #dddddd) 62%, transparent);
+}

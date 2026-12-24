@@ -20,7 +20,7 @@ interface Props {
   onCancel: () => void;
 }
 
-/** Małe okno z menu Warstwy: tryb mieszania (lista) albo przezroczystość (suwak). Zmiany widać od razu na płótnie. */
+/** Małe okno z menu Warstwy: tryb mieszania (lista) albo krycie (suwak). Zmiany widać od razu na płótnie. */
 export const LayerPropsDialog: React.FC<Props> = ({ kind, layerName, isGroup, initialBlend, initialOpacity, onPreviewBlend, onPreviewOpacity, onOk, onCancel }) => {
   const [blend, setBlend] = useState<SKBlendMode>(initialBlend);
   const [pct, setPct] = useState(Math.round(initialOpacity * 100));
@@ -58,6 +58,7 @@ export const LayerPropsDialog: React.FC<Props> = ({ kind, layerName, isGroup, in
     { title: 'Rozjaśnianie', ids: ['Lighten', 'Screen', 'ColorDodge'] },
     { title: 'Kontrast', ids: ['Overlay', 'SoftLight', 'HardLight'] },
     { title: 'Różnicowe', ids: ['Difference', 'Exclusion'] },
+    { title: 'Kolorystyczne', ids: ['Hue', 'Saturation', 'Color', 'Luminosity'] },
   ];
   const nameOf = (id: SKBlendMode) => (id === 'PassThrough' ? 'Przepuszczanie' : BLEND_MODES.find((m) => m.id === id)?.namePl ?? id);
   const order = GROUPS.flatMap((g) => g.ids);
@@ -76,7 +77,7 @@ export const LayerPropsDialog: React.FC<Props> = ({ kind, layerName, isGroup, in
       onClose={onCancel}
       title={
         <>
-          {kind === 'blend' ? 'Tryb mieszania' : 'Przezroczystość'}
+          {kind === 'blend' ? 'Tryb mieszania' : 'Krycie'}
           <span className="font-normal text-[color:var(--h-999999,#999999)]"> · {layerName}</span>
         </>
       }

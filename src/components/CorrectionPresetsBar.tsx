@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Select } from './Select.tsx';
 import { Check, Save, Trash2, X } from 'lucide-react';
 import { CorrectionType, cloneParams } from '../core/Corrections.ts';
 import { CorrectionPreset, loadCorrectionPresets, sameParams, saveCorrectionPresets } from '../core/CorrectionPresets.ts';
@@ -111,7 +112,7 @@ export const CorrectionPresetsBar: React.FC<{
           className="flex-1 min-w-0 h-6 bg-[color:var(--h-111111,#111111)] border border-[color:var(--h-007acc,#007acc)] rounded px-1.5 text-[11px] text-[color:var(--t-white,#fff)] focus:outline-none"
         />
       ) : (
-        <select
+        <Select
           value={selectedId}
           onChange={(e) => onSelect(e.target.value)}
           className="flex-1 min-w-0 h-6 bg-[color:var(--h-282828,#282828)] border border-[color:var(--h-3e3e3e,#3e3e3e)] rounded px-1 text-[11px] text-[color:var(--h-dddddd,#dddddd)] focus:outline-none focus:border-[color:var(--h-007acc,#007acc)] cursor-pointer"
@@ -124,7 +125,7 @@ export const CorrectionPresetsBar: React.FC<{
               {p.id === selectedId && modified ? ' *' : ''}
             </option>
           ))}
-        </select>
+        </Select>
       )}
       <button
         type="button"

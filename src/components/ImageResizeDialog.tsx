@@ -3,13 +3,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { dialogOwnsKey } from '../core/dialogStack.ts';
-import React, { useEffect, useRef, useState } from 'react';
+import { Select } from './Select.tsx';
+import { useFormDialogKeys } from '../core/dialogStack.ts';
+import React, { useRef, useState } from 'react';
 import { Maximize2 } from 'lucide-react';
 import { ScrubField } from './ScrubField.tsx';
 import { SizeFields } from './SizeFields.tsx';
 import { DialogWindow } from './DialogWindow.tsx';
-import { DPI_CHOICES, LengthUnit, pxToUnit } from '../core/Units.ts';
+import { DPI_CHOICES, LengthUnit } from '../core/Units.ts';
 import { RESAMPLE_OPTIONS, ResampleMethod } from '../core/Resample.ts';
 import { GraphicEngine } from '../core/GraphicEngine.ts';
 
@@ -50,27 +51,7 @@ export const ImageResizeDialog: React.FC<Props> = ({ width, height, dpi: dpi0, d
     if (c.canOk) c.onApply({ width: c.wPx, height: c.hPx, method: c.method, dpi: c.dpi });
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!dialogOwnsKey(e, 'resize-dialog')) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        latest.current.onCancel();
-      } else if (e.key === 'Enter') {
-        const t = e.target as HTMLElement | null;
-        if (t instanceof HTMLSelectElement || t instanceof HTMLButtonElement) return;
-        if (t instanceof HTMLInputElement && t.type === 'text') setTimeout(submit, 0);
-        else {
-          e.preventDefault();
-          e.stopPropagation();
-          submit();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, []);
+  useFormDialogKeys('resize-dialog', () => latest.current.onCancel(), submit);
 
   const sel = 'h-[30px] bg-[color:var(--h-121212,#121212)] border border-[color:var(--h-444444,#444444)] rounded px-1.5 text-[color:var(--t-white,#fff)] focus:outline-none focus:border-[color:var(--h-007acc,#007acc)]';
 
@@ -115,14 +96,14 @@ export const ImageResizeDialog: React.FC<Props> = ({ width, height, dpi: dpi0, d
               <label className="block text-[11px] text-[color:var(--h-aaaaaa,#aaaaaa)] mb-1">Rozdzielczość (dpi):</label>
               <div className="flex gap-1">
                 <ScrubField value={dpi} min={1} max={2400} curve={2} width={80} tall testId="resize-dpi" onChange={setDpi} />
-                <select value="" onChange={(e) => e.target.value && setDpi(parseInt(e.target.value, 10))} className={`flex-1 ${sel}`}>
+                <Select value="" onChange={(e) => e.target.value && setDpi(parseInt(e.target.value, 10))} className={`flex-1 ${sel}`}>
                   <option value="">Typowe…</option>
                   {DPI_CHOICES.map((d) => (
                     <option key={d} value={d}>
                       {d}
                     </option>
                   ))}
-                </select>
+                </Select>
               </div>
             </div>
             <div className="text-[11px] text-[color:var(--h-9a9a9a,#9a9a9a)] pb-1.5">
@@ -132,13 +113,13 @@ export const ImageResizeDialog: React.FC<Props> = ({ width, height, dpi: dpi0, d
 
           <div>
             <label className="block text-[11px] text-[color:var(--h-aaaaaa,#aaaaaa)] mb-1">Próbkowanie:</label>
-            <select data-testid="resize-method" value={method} onChange={(e) => setMethod(e.target.value as ResampleMethod)} className={`w-full ${sel}`}>
+            <Select data-testid="resize-method" value={method} onChange={(e) => setMethod(e.target.value as ResampleMethod)} className={`w-full ${sel}`}>
               {RESAMPLE_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value} title={o.hint}>
                   {o.label}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
 
           {err && <div className="text-[11px] text-[color:var(--c-err,#ff8a8a)]" data-testid="resize-error">{err}</div>}

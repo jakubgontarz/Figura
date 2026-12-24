@@ -4,6 +4,7 @@
  */
 
 import React from 'react';
+import { SegSwitch } from './Switches.tsx';
 
 /** Wiersz formularza: podpis po lewej, kontrolka po prawej. */
 export const FormRow: React.FC<{ label: string; hint?: string; children: React.ReactNode; testId?: string }> = ({ label, hint, children, testId }) => (
@@ -16,31 +17,9 @@ export const FormRow: React.FC<{ label: string; hint?: string; children: React.R
   </div>
 );
 
-/** Grupa przycisków wyboru jednej opcji. */
+/** Grupa przycisków wyboru jednej opcji (to samo co `SegSwitch`, z opcjami opisanymi przez `id`). */
 export function Seg<T extends string>({ value, options, onChange, testId, disabled }: { value: T; options: { id: T; label: string; disabled?: boolean; title?: string }[]; onChange: (v: T) => void; testId?: string; disabled?: boolean }) {
-  return (
-    <div className="inline-flex rounded overflow-hidden border border-[color:var(--h-444444,#444444)]" data-testid={testId}>
-      {options.map((o) => {
-        const on = o.id === value;
-        return (
-          <button
-            key={o.id}
-            type="button"
-            title={o.title}
-            disabled={disabled || o.disabled}
-            aria-pressed={on}
-            data-testid={testId ? `${testId}-${o.id}` : undefined}
-            onClick={() => onChange(o.id)}
-            className={`px-2.5 py-1 text-[11.5px] cursor-pointer disabled:opacity-40 disabled:cursor-default ${
-              on ? 'bg-[color:var(--h-094771,#094771)] text-white' : 'bg-[color:var(--h-2d2d2d,#2d2d2d)] text-[color:var(--h-cccccc,#cccccc)] hover:bg-[color:var(--h-3d3d3d,#3d3d3d)]'
-            }`}
-          >
-            {o.label}
-          </button>
-        );
-      })}
-    </div>
-  );
+  return <SegSwitch size="sm" value={value} options={options.map((o) => ({ value: o.id, label: o.label, title: o.title, disabled: o.disabled }))} onChange={onChange} testId={testId} disabled={disabled} />;
 }
 
 export const SectionTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (

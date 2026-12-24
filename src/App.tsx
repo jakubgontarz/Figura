@@ -9,9 +9,9 @@
  */
 
 import { VectorObject, newVectorId, vectorObjectLabel } from './core/VectorObjects.ts';
-import { ensureDiskImage, pickDiskImage, reconnectDiskImage, setDiskReadyHook } from './core/DiskImages.ts';
-import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { Lock, FilePlus, FolderOpen } from 'lucide-react';
+import { ensureDiskImage, pickDiskImage, reconnectDiskImage, setDiskReadyHook, takeDiskPickError } from './core/DiskImages.ts';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { Lock } from 'lucide-react';
 import { registerSmartBitmap, setSmartReadyHook } from './core/SmartObjects.ts';
 import { GraphicEngine } from './core/GraphicEngine.ts';
 import {
@@ -19,11 +19,13 @@ import {
   ColorReplaceSettings,
   CorrectionBrushSettings,
   DeformSettings,
+  PatchSettings,
   GradientSettings,
   LineAndCurveSettings,
   PipetteSettings,
   SKBlendMode,
   SKColor,
+  ShapeGradient,
   SelectionSettings,
   StampSettings,
   ToolType,
@@ -32,7 +34,7 @@ import {
   TextToolSettings,
 } from './core/types.ts';
 import { TitleBar } from './components/TitleBar.tsx';
-import { MenuBar, MenuActionHandlers } from './components/MenuBar.tsx';
+import { MenuBar, MenuActionHandlers, type MenuEntry } from './components/MenuBar.tsx';
 import { ToolOptionsBar } from './components/ToolOptionsBar.tsx';
 import { Toolbox } from './components/Toolbox.tsx';
 import { CanvasViewport } from './components/CanvasViewport.tsx';
@@ -41,44 +43,83 @@ import { ColorPanel } from './components/ColorPanel.tsx';
 import { NavigatorPanel } from './components/NavigatorPanel.tsx';
 import { LayersPanel } from './components/LayersPanel.tsx';
 import { LayerPropsDialog } from './components/LayerPropsDialog.tsx';
-import { buildLayersMenu, LayersMenuState } from './components/layersMenu.ts';
-import { buildImageMenu } from './components/imageMenu.ts';
-import { buildEditMenu } from './components/editMenu.ts';
-import { PasteFitDialog } from './components/PasteFitDialog.tsx';
-import { buildViewMenu } from './components/viewMenu.ts';
-import { buildSelectionMenu } from './components/selectionMenu.ts';
+import { buildLayersMenu, LayersMenuState, buildImageMenu, buildEditMenu, buildViewMenu, buildSelectionMenu, buildFileMenu } from './components/menus.ts';
+import { PasteFitDialog } from './components/AskDialogs.tsx';
+import { normAngle, stageSize } from './core/ViewXform.ts';
 import { SelectionOffsetDialog } from './components/SelectionOffsetDialog.tsx';
+import { SelectionSmoothDialog } from './components/SelectionSmoothDialog.tsx';
+import { SelectionBorderDialog } from './components/SelectionBorderDialog.tsx';
 import { SettingsDialog } from './components/SettingsDialog.tsx';
-import { buildFileMenu } from './components/fileMenu.ts';
+import { BrushDialog } from './components/BrushDialog.tsx';
+import { GradientDialog } from './components/GradientDialog.tsx';
+import { ObjectMenu, type ObjectMenuAction, type ObjectMenuCaps } from './components/ObjectMenu.tsx';
+import { ArrayDialog } from './components/ArrayDialog.tsx';
+import { OffsetDialog, type OffsetResult } from './components/OffsetDialog.tsx';
+import {
+  alignObjects, booleanOp, canJoin, canTextOnPath, textOnPath, releaseTextPath, reverseTextPath, circleCopies, closePaths, convertToCurves, distributeObjects, flipInPlace, gridCopies, isAreaObject,
+  joinPaths, mirrorCopies, releaseCompound, splitAtIntersections, canOffsetObjects, offsetObjects, type CircleParams, type GridParams, type ToolPlan,
+} from './core/VectorTools.ts';
+import type { GradStop } from './core/Styles.ts';
+import { DEFAULT_FILL_TEX_OPTS, type FillTexOpts } from './components/TexturePicker.tsx';
+import type { TextureFill } from './core/Textures.ts';
+import { BUILTIN_GRADIENTS, DEFAULT_FILL_GRADIENT_OPTS, type FillGradientOpts, loadCurrentGradient, loadUserGradients, saveCurrentGradient, sameStops } from './core/GradientPresets.ts';
+import { BUILTIN_BRUSHES, loadCurrentBrush, loadUserBrushes, saveCurrentBrush, sameAsPreset } from './core/BrushPresets.ts';
 import { ExportDialog } from './components/ExportDialog.tsx';
 import { PrintDialog } from './components/PrintDialog.tsx';
 import { DocPropsDialog } from './components/DocPropsDialog.tsx';
-import { UnsavedDialog, UnsavedAnswer } from './components/UnsavedDialog.tsx';
-import { appWindow, canWriteInPlace, FileRef, isTauri, openFiles, OpenedFile, pickFileNear, readRef, saveFile, readClipboardItems, canReadClipboard } from './platform/index.ts';
-import { recents, RecentItem } from './core/Recent.ts';
+import { UnsavedDialog, UnsavedAnswer } from './components/AskDialogs.tsx';
+import { MissingFileDialog, MissingAnswer } from './components/AskDialogs.tsx';
+import { nodeCommands } from './core/ContextCommands.ts';
+import { CommandSearch, SearchItem } from './components/CommandSearch.tsx';
+import { appWindow, canWriteInPlace, FileRef, fsErrorKind, isTauri, openFiles, OpenedFile, pickFileNear, readRef, saveFile, readClipboardItems, canReadClipboard, fileAssoc, launchFiles, onOpenFilesRequest, appInstall, onUninstallRequest, type FileAssocStatus } from './platform/index.ts';
+import { firstRunState } from './core/Persist.ts';
+import { FirstRunDialog } from './components/FirstRunDialog.tsx';
+import { parsePdn, pdnToProjectJson } from './core/PdnImport.ts';
+import { importPsd } from './core/PsdImport.ts';
+import { patchObject, type MultiPatch } from './core/MultiVector.ts';
+import { UninstallDialog } from './components/UninstallDialog.tsx';
+import { RecoveryDialog } from './components/RecoveryDialog.tsx';
+import { recovery, recoverySupported, buildContainer, containerToProjectText, type RecoveryEntry } from './core/Recovery.ts';
+import { DropOverlay } from './components/DropOverlay.tsx';
+import { DropImagesDialog, type DropImagesAnswer } from './components/AskDialogs.tsx';
+import { baseNameOf, collectDropItems, dragHasFiles, groupDropItems, type DropItem } from './core/DropFiles.ts';
+import { dialogStack } from './core/dialogStack.ts';
+import { persist } from './core/Persist.ts';
+import { isFontAvailable, setFontsChangedHook } from './core/FontCatalog.ts';
+import { clearTextCaches } from './core/TextEngine.ts';
+import { WelcomeScreen } from './components/WelcomeScreen.tsx';
+import { recents, queueRecentThumb, RecentItem } from './core/Recent.ts';
 import { saveWindowStateNow } from './platform/windowState.ts';
 import { encodeExport, ExportOptions, formatInfo, sniffDpi } from './core/Export.ts';
 import { ImageResizeDialog } from './components/ImageResizeDialog.tsx';
 import { CanvasSizeDialog } from './components/CanvasSizeDialog.tsx';
-import { settings, type Settings } from './core/Settings.ts';
-import { toolForKey } from './core/ToolKeys.ts';
-import { useSettings } from './components/useSettings.ts';
+import { settings, useSettings, type Settings } from './core/Settings.ts';
+import { symmetry, useSymmetry } from './core/Symmetry.ts';
+import { toolForKey, TOOL_KEY_DEFS, toolKeyLabel, comboFromEvent, collectMenuCommands, withShortcutHints, commandKey, type MenuCommand } from './core/ToolKeys.ts';
 import { HistoryPanel } from './components/HistoryPanel.tsx';
 import { ChannelsPanel } from './components/ChannelsPanel.tsx';
 import { UnitsContext } from './components/Units.tsx';
 import type { LengthUnit } from './core/Units.ts';
 import { StatusBar } from './components/StatusBar.tsx';
 import { NewDocumentModal } from './components/NewDocumentModal.tsx';
+import { favorites, favoritePx, useFavoriteFormats, type FavoriteFormat } from './core/FavoriteFormats.ts';
 import { CorrectionDialog } from './components/CorrectionDialog.tsx';
 import { StylesDialog } from './components/StylesDialog.tsx';
 import { LayerStyles } from './core/Styles.ts';
-import { Correction, CorrectionType, Histogram } from './core/Corrections.ts';
+import { Correction, CorrectionType, Histogram, isFilterType, correctionName } from './core/Corrections.ts';
+
+interface LastEffect {
+  type: CorrectionType;
+  params: unknown;
+}
 import type { LayerTransformOp } from './core/VectorObjects.ts';
 import type { Layer } from './core/Layer.ts';
+import { fxView } from './core/Layer.ts';
+import { toolHint } from './core/ToolHints.ts';
 import { BrushAdjustFns, clampSize, clampPct, clampSpacing, pctToAlpha, alphaToPct, stepSize, supportsOpacity } from './core/brushAdjust.ts';
 
 /** Narzędzia dostępne na warstwie wektorowej (reszta działa na pikselach). */
-const VECTOR_LAYER_TOOLS = new Set<ToolType>(['vector-select', 'pen', 'smart-object', 'guides', 'shapes', 'line', 'bezier', 'text', 'pipette', 'pan', 'zoom']);
+const VECTOR_LAYER_TOOLS = new Set<ToolType>(['select-rect', 'select-lasso', 'magic-wand', 'ai-select', 'transform-selection', 'vector-select', 'pen', 'smart-object', 'guides', 'shapes', 'line', 'bezier', 'text', 'pipette', 'pan', 'zoom']);
 /** Narzędzia działające wyłącznie na warstwie wektorowej. */
 const VECTOR_ONLY_TOOLS = new Set<ToolType>(['vector-select', 'pen']);
 
@@ -89,7 +130,7 @@ interface DocumentTab {
   engine: GraphicEngine;
   /** Zakładka obiektu inteligentnego: skąd pochodzi (zakładka nadrzędna, warstwa, obiekt) i zawartość wyjściowa. */
   smart?: { parentTabId: string; layerId: string; objectId: string; origFig: string | null };
-  /** Plik .fig, z którego dokument pochodzi albo w którym został zapisany (brak = jeszcze nie zapisany) */
+  /** Plik .ryc, z którego dokument pochodzi albo w którym został zapisany (brak = jeszcze nie zapisany) */
   file?: FileRef | null;
   /** Stan historii i metadanych w chwili ostatniego zapisu (do wykrywania niezapisanych zmian) */
   savedMark?: object | null;
@@ -101,10 +142,12 @@ interface DocumentTab {
 /** Czy dokument ma zmiany od ostatniego zapisu. Zakładki obiektów inteligentnych nie mają własnego pliku, więc nigdy nie są „zmienione”. */
 const tabDirty = (t: DocumentTab): boolean => !t.smart && (t.engine.historyMark() !== (t.savedMark ?? null) || t.engine.metaRevision !== (t.savedMeta ?? 0));
 
-const FIG_FILTERS = [{ name: 'Projekt Figura (*.fig)', extensions: ['fig'] }];
+const FIG_FILTERS = [{ name: 'Projekt Figura (*.ryc)', extensions: ['ryc'] }];
 const OPEN_FILTERS = [
-  { name: 'Projekty i obrazy', extensions: ['fig', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'] },
-  { name: 'Projekt Figura (*.fig)', extensions: ['fig'] },
+  { name: 'Projekty i obrazy', extensions: ['ryc', 'pdn', 'psd', 'psb', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'] },
+  { name: 'Projekt Figura (*.ryc)', extensions: ['ryc'] },
+  { name: 'Paint.NET (*.pdn)', extensions: ['pdn'] },
+  { name: 'Photoshop (*.psd, *.psb)', extensions: ['psd', 'psb'] },
   { name: 'Obrazy', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif'] },
 ];
 /** Nazwa pliku bez znaków niedozwolonych w systemie plików. */
@@ -114,6 +157,9 @@ const safeFileName = (n: string): string => n.replace(/[\\/:*?"<>|]/g, '_').trim
 interface TabView {
   zoom: number;
   pan: { x: number; y: number };
+  /** Obrót widoku (stopnie, zgodnie z ruchem wskazówek zegara) i odbicie poziome widoku */
+  angle?: number;
+  flip?: boolean;
 }
 const ZERO_PAN = { x: 0, y: 0 };
 
@@ -124,19 +170,39 @@ const initialZoomFor = (w: number, h: number): number => {
 };
 
 /** Kolor akcentu zakładek obiektów inteligentnych. */
+/** Czas powolnego zanikania komunikatu (ms). */
+const TOAST_FADE_MS = 900;
+/** Komunikat „trwa kompresja” wisi do ręcznego ukrycia (hideToast), więc czas jest praktycznie nieskończony. */
+const BUSY_TOAST_MS = 10 * 60 * 1000;
+/** Od tylu pikseli dokumentu zapis/eksport pokazuje komunikat o kompresji (mniejsze obrazy kodują się w ułamku sekundy). */
+const BUSY_TOAST_MIN_PX = 1_000_000;
+/** Od tylu bajtów pliku otwieranie/import pokazuje komunikat o wczytywaniu (rozmiar obrazu jest znany dopiero po zdekodowaniu). */
+const BUSY_OPEN_MIN_BYTES = 1_000_000;
+/** Daje przeglądarce namalować świeżo ustawiony komunikat, zanim zacznie się ciężka praca na głównym wątku. */
+const nextPaint = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 const SMART_TAB_COLOR = '#e0a43a';
 
 /** Korzeń aplikacji: renderuje cały interfejs edytora i przechowuje jego stan. */
 export default function App() {
   const [tabs, setTabs] = useState<DocumentTab[]>(() => {
     const st0 = settings.get();
-    const doc1 = new GraphicEngine('obraz1.fig', st0.newDocWidth, st0.newDocHeight);
+    if (st0.startupMode === 'empty') return [];
+    const doc1 = new GraphicEngine('obraz1.ryc', st0.newDocWidth, st0.newDocHeight);
     doc1.dpi = st0.newDocDpi;
     if (st0.newDocBackground === 'none') doc1.initDefaultLayers('none');
     return [{ id: 'tab_1', title: 'obraz1', engine: doc1, file: null, savedMark: doc1.historyMark(), savedMeta: doc1.metaRevision }];
   });
 
-  const [activeTabId, setActiveTabId] = useState<string>('tab_1');
+  const [activeTabId, setActiveTabIdRaw] = useState<string>(() => (settings.get().startupMode === 'empty' ? '' : 'tab_1'));
+  /**
+   * Ekran powitalny pokazany przy otwartych zakładkach (kliknięcie logo): dokumenty zostają otwarte, ale żaden nie jest aktywny.
+   * Każde wybranie dokumentu (zakładka, nowy, otwarty plik) gasi ten tryb, bo przechodzi przez `setActiveTabId`.
+   */
+  const [welcomeOpen, setWelcomeOpen] = useState(false);
+  const setActiveTabId = useCallback((id: string) => {
+    setWelcomeOpen(false);
+    setActiveTabIdRaw(id);
+  }, []);
   /** Jednostka wymiarów i pól liczbowych (px / mm / cm / cal). Dokumenty obiektów inteligentnych są zawsze w pikselach. */
   const cfg = useSettings();
   /** Wartość ustawienia z funkcją aktualizującą jak w `useState` (zapamiętywane w ustawieniach programu). */
@@ -154,10 +220,10 @@ export default function App() {
   useEffect(() => {
     for (const t of tabsRef.current) t.engine.trimHistory();
   }, [cfg.historyMB, cfg.historySteps]);
-  const activeTabIdRef = useRef('tab_1');
+  const activeTabIdRef = useRef(settings.get().startupMode === 'empty' ? '' : 'tab_1');
   activeTabIdRef.current = activeTabId;
   /** Aktywna zakładka; po zamknięciu wszystkich zakładek jej nie ma (wtedy pokazywany jest pusty obszar roboczy). */
-  const activeTab: DocumentTab | undefined = tabs.find((t) => t.id === activeTabId) || tabs[0];
+  const activeTab: DocumentTab | undefined = welcomeOpen ? undefined : tabs.find((t) => t.id === activeTabId) || tabs[0];
   /** Pusty, nigdy niepokazywany dokument: pozwala hookom działać, gdy nie ma otwartych zakładek. */
   const [idleEngine] = useState(() => new GraphicEngine('', 1, 1));
   const engine = activeTab ? activeTab.engine : idleEngine;
@@ -197,23 +263,67 @@ export default function App() {
 
   // ---- Powiadomienia ----
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  // Okno „Tryb mieszania…” / „Przezroczystość…” z menu Warstwy i wspólna opcja „tylko aktywna warstwa” przy dodawaniu efektów
+  // Okno „Tryb mieszania…” / „Krycie…” z menu Warstwy i wspólna opcja „tylko aktywna warstwa” przy dodawaniu efektów
   const [imageDlg, setImageDlg] = useState<'resize' | 'canvas' | null>(null);
   const [selOffsetDlg, setSelOffsetDlg] = useState(false);
+  const [selSmoothDlg, setSelSmoothDlg] = useState(false);
+  const [selBorderDlg, setSelBorderDlg] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Ekran powitalny pierwszego uruchomienia (Tauri + Windows): pytanie o skojarzenie plików .ryc */
+  const [firstRunOpen, setFirstRunOpen] = useState(() => firstRunState.pending() && fileAssoc.supported());
+  const [searchOpen, setSearchOpen] = useState(false);
   const [layerPropsDlg, setLayerPropsDlg] = useState<{ kind: 'blend' | 'opacity'; layer: Layer; blend: SKBlendMode; opacity: number } | null>(null);
   const [corrOnlyActive, setCorrOnlyActive] = useState(true);
 
-  const showToast = useCallback((msg: string) => {
+  const [toastFading, setToastFading] = useState(false);
+  const [toastSeq, setToastSeq] = useState(0);
+  const toastMsRef = useRef(2500);
+  const showToast = useCallback((msg: string, ms = 2500) => {
+    toastMsRef.current = ms;
+    setToastFading(false);
     setToastMessage(msg);
+    setToastSeq((n) => n + 1);
+  }, []);
+  /** Natychmiast ukrywa komunikat (np. po zakończeniu długiej operacji, której komunikat pokazano z `BUSY_TOAST_MS`). */
+  const hideToast = useCallback(() => {
+    setToastFading(false);
+    setToastMessage(null);
   }, []);
 
-  useEffect(() => {
-    if (toastMessage) {
-      const timer = setTimeout(() => setToastMessage(null), 2500);
-      return () => clearTimeout(timer);
+  /**
+   * Wykonuje `fn` z szarym komunikatem na czas pracy, o ile plik ma co najmniej `BUSY_OPEN_MIN_BYTES` bajtów. Komunikat jest
+   * ukrywany przed zwróceniem wyniku lub wyjątku, więc komunikat o błędzie pokazany przez wołającego (w `catch`) nie jest przez to gaszony.
+   */
+  const withBusyToast = async <T,>(message: string, bytes: number, fn: () => Promise<T>): Promise<T> => {
+    const heavy = bytes >= BUSY_OPEN_MIN_BYTES;
+    if (heavy) {
+      showToast(message, BUSY_TOAST_MS);
+      await nextPaint();
     }
-  }, [toastMessage]);
+    try {
+      return await fn();
+    } finally {
+      if (heavy) hideToast();
+    }
+  };
+
+  // Komunikat trzyma się przez `ms`, potem powoli zanika (TOAST_FADE_MS) i dopiero wtedy znika z drzewa
+  useEffect(() => {
+    if (!toastMessage) return;
+    const t1 = setTimeout(() => setToastFading(true), toastMsRef.current);
+    const t2 = setTimeout(() => setToastMessage(null), toastMsRef.current + TOAST_FADE_MS);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [toastMessage, toastSeq]);
+
+  // Ostatnio zatwierdzony filtr i ostatnia korekcja (typ + parametry) dla poleceń „Powtórz ostatni filtr / ostatnią korekcję”
+  const [lastEffects, setLastEffects] = useState<{ filter: LastEffect | null; correction: LastEffect | null }>({ filter: null, correction: null });
+  const rememberEffect = useCallback((type: CorrectionType, params: unknown) => {
+    const rec: LastEffect = { type, params: JSON.parse(JSON.stringify(params)) };
+    setLastEffects((p) => (isFilterType(type) ? { ...p, filter: rec } : { ...p, correction: rec }));
+  }, []);
 
   const startCorrectionEdit = useCallback(
     (layerIndex: number, opts: { type?: CorrectionType; id?: string; onlyActive?: boolean }) => {
@@ -259,12 +369,34 @@ export default function App() {
     (commit: boolean) => {
       const dlg = correctionDlg;
       if (!dlg) return;
-      if (commit) dlg.engine.commitCorrectionEdit();
-      else dlg.engine.cancelCorrectionEdit();
+      if (commit) {
+        const c = dlg.layer.corrections.find((x) => x.id === dlg.correction.id);
+        const ok = dlg.engine.commitCorrectionEdit();
+        if (ok && c) rememberEffect(c.type, c.params);
+      } else dlg.engine.cancelCorrectionEdit();
       setCorrectionDlg(null);
       bumpEngineRevision();
     },
-    [correctionDlg, bumpEngineRevision]
+    [correctionDlg, bumpEngineRevision, rememberEffect]
+  );
+
+  /** Dodaje ponownie ostatni filtr / ostatnią korekcję z tymi samymi parametrami, bez okna dialogowego. */
+  const repeatEffect = useCallback(
+    (kind: 'filter' | 'correction') => {
+      const last = kind === 'filter' ? lastEffects.filter : lastEffects.correction;
+      if (!last) {
+        showToast(kind === 'filter' ? 'Nie użyto jeszcze żadnego filtru' : 'Nie użyto jeszcze żadnej korekcji');
+        return;
+      }
+      if (correctionDlg) return;
+      startCorrectionEdit(engine.activeLayerIndex, { type: last.type, onlyActive: corrOnlyActive });
+      if (!engine.hasCorrectionSession) return;
+      engine.updateCorrectionLive({ params: JSON.parse(JSON.stringify(last.params)) });
+      engine.commitCorrectionEdit();
+      setCorrectionDlg(null);
+      bumpEngineRevision();
+    },
+    [lastEffects, correctionDlg, corrOnlyActive, engine, startCorrectionEdit, showToast, bumpEngineRevision]
   );
 
   const startStylesEdit = useCallback(
@@ -327,6 +459,8 @@ export default function App() {
   const [secondaryColor, setSecondaryColor] = useState<SKColor>({ r: 255, g: 255, b: 255, a: 255 });
 
   // ---- Ustawienia pędzla ----
+  // Bieżący pędzel (rozmiar, twardość, odstęp, końcówka, dynamika) wraca po ponownym uruchomieniu
+  const savedBrush = useMemo(() => loadCurrentBrush(), []);
   const [brushSettings, setBrushSettings] = useState<BrushSettings>({
     size: 20,
     hardness: 90,
@@ -334,7 +468,19 @@ export default function App() {
     spacing: 15,
     blendMode: 'SrcOver',
     color: { r: 255, g: 0, b: 0, a: 255 },
+    ...(savedBrush?.core ?? {}),
   });
+  const [brushPresetId, setBrushPresetId] = useState<string>(savedBrush?.presetId ?? 'b-hard');
+  const [brushDlgOpen, setBrushDlgOpen] = useState(false);
+  useEffect(() => {
+    saveCurrentBrush(brushSettings, brushPresetId);
+  }, [brushSettings.size, brushSettings.hardness, brushSettings.spacing, brushSettings.antiAliasing, brushSettings.params, brushPresetId]);
+  /** Podpis na pasku opcji: nazwa wybranego presetu (z gwiazdką, gdy ustawienia zostały zmienione). */
+  const brushPresetLabel = useMemo(() => {
+    const p = [...BUILTIN_BRUSHES, ...loadUserBrushes()].find((x) => x.id === brushPresetId);
+    return p ? p.name + (sameAsPreset(brushSettings, p) ? '' : ' *') : '';
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [brushPresetId, brushSettings.size, brushSettings.hardness, brushSettings.spacing, brushSettings.antiAliasing, brushSettings.params, brushDlgOpen]);
 
   useEffect(() => {
     setBrushSettings((prev) => ({ ...prev, color: primaryColor }));
@@ -363,6 +509,12 @@ export default function App() {
     tolerance: 30,
     mode: 'single',
   });
+
+  // ---- Ustawienia Łatki (inpainting) ----
+  const [patchSettings, setPatchSettings] = useState<PatchSettings>({ size: 30, hardness: 50, grow: 3, quality: 'normal' });
+  const handleUpdatePatchSettings = (newSettings: Partial<PatchSettings>) => {
+    setPatchSettings((prev) => ({ ...prev, ...newSettings }));
+  };
 
   const handleUpdateColorReplaceSettings = (newSettings: Partial<ColorReplaceSettings>) => {
     setColorReplaceSettings((prev) => ({ ...prev, ...newSettings }));
@@ -409,9 +561,13 @@ export default function App() {
     feather: 0,
     tolerance: 15,
     wandMode: 'contiguous',
+    wandMetric: 'rgb',
     sampleSource: 'image',
     interpolation: settings.get().defaultInterpolation,
     lassoMode: 'freehand',
+    magWidth: 10,
+    magContrast: 30,
+    magFreq: 50,
   });
 
   const handleUpdateSelectionSettings = (newSettings: Partial<SelectionSettings>) => {
@@ -430,12 +586,25 @@ export default function App() {
   };
 
   // ---- Ustawienia gradientu ----
+  // Wybrany gradient (własne punkty albo kolor główny → dodatkowy) wraca po ponownym uruchomieniu
+  const savedGradient = useMemo(() => loadCurrentGradient(), []);
   const [gradientSettings, setGradientSettings] = useState<GradientSettings>({
     type: 'linear',
     repeat: 'none',
     reverse: false,
     blendMode: 'SrcOver',
+    ...(savedGradient.stops ? { stops: savedGradient.stops } : {}),
   });
+  const [gradientPresetId, setGradientPresetId] = useState<string>(savedGradient.presetId);
+  const [gradientDlgOpen, setGradientDlgOpen] = useState(false);
+  useEffect(() => {
+    saveCurrentGradient(gradientSettings.stops, gradientPresetId);
+  }, [gradientSettings.stops, gradientPresetId]);
+  const gradientLabel = useMemo(() => {
+    if (!gradientSettings.stops) return 'Kolory';
+    const p = [...BUILTIN_GRADIENTS, ...loadUserGradients()].find((x) => x.id === gradientPresetId);
+    return p ? p.name + (sameStops(gradientSettings.stops, p.stops) ? '' : ' *') : 'Własny';
+  }, [gradientPresetId, gradientSettings.stops, gradientDlgOpen]);
 
   const handleUpdateGradientSettings = (newSettings: Partial<GradientSettings>) => {
     setGradientSettings((prev) => ({ ...prev, ...newSettings }));
@@ -520,24 +689,75 @@ export default function App() {
     setLineAndCurveSettings((prev) => ({ ...prev, ...newSettings }));
   };
 
+  // Gradient wypełnienia figur i zamkniętych krzywych: rodzaj, kąt, odwrócenie (punkty = aktualnie wybrany gradient)
+  const [fillGradOpts, setFillGradOpts] = useState<FillGradientOpts>(DEFAULT_FILL_GRADIENT_OPTS);
+  const fillGradient = useMemo<ShapeGradient>(() => {
+    const hex = (c: SKColor) => '#' + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+    const stops: GradStop[] = gradientSettings.stops
+      ? gradientSettings.stops.map((s) => ({ ...s }))
+      : [
+          { pos: 0, color: hex(primaryColor), alpha: Math.round((primaryColor.a / 255) * 100) },
+          { pos: 100, color: hex(secondaryColor), alpha: Math.round((secondaryColor.a / 255) * 100) },
+        ];
+    return { ...fillGradOpts, stops };
+  }, [fillGradOpts, gradientSettings.stops, primaryColor, secondaryColor]);
+
+  // Wypełnienie teksturą (figury, zamknięte krzywe, wiadro): wzór, skala, kąt; kolory wzoru = kolor główny na dodatkowym
+  const [fillTexOpts, setFillTexOpts] = useState<FillTexOpts>(DEFAULT_FILL_TEX_OPTS);
+  const fillTexture = useMemo<TextureFill>(() => {
+    const css = (c: SKColor) => `rgba(${c.r},${c.g},${c.b},${+(c.a / 255).toFixed(3)})`;
+    return { id: fillTexOpts.id, scale: fillTexOpts.scale, angle: fillTexOpts.angle, fg: fillTexOpts.fg ?? css(primaryColor), bg: fillTexOpts.bg ? fillTexOpts.bgc ?? css(secondaryColor) : '' };
+  }, [fillTexOpts, primaryColor, secondaryColor]);
+
   // Obrys i wypełnienie narzędzi wektorowych oraz tekstu podążają za kolorem głównym i dodatkowym
+  /** Zmiana ustawień kilku zaznaczonych obiektów wektorowych naraz (ustawiana niżej, po definicji zaznaczenia). */
+  const applyMultiRef = useRef<(p: MultiPatch, description: string, key: string) => boolean>(() => false);
+  const colorsMountedRef = useRef(false);
   useEffect(() => {
-    setVectorShapeSettings((prev) => ({
-      ...prev,
-      strokeColor: primaryColor,
-      fillColor: secondaryColor,
-    }));
-    setLineAndCurveSettings((prev) => ({
-      ...prev,
-      strokeColor: primaryColor,
-      fillColor: secondaryColor,
-    }));
-    setTextSettings((prev) => ({
-      ...prev,
-      strokeColor: primaryColor,
-      fillColor: secondaryColor,
-    }));
+    setVectorShapeSettings((prev) => ({ ...prev, strokeColor: primaryColor, fillColor: secondaryColor }));
+    setLineAndCurveSettings((prev) => ({ ...prev, strokeColor: primaryColor, fillColor: secondaryColor }));
+    setTextSettings((prev) => ({ ...prev, strokeColor: primaryColor, fillColor: secondaryColor }));
+    // zaznaczonych kilka obiektów: kolor wpływa na wszystkie, tak jak na pojedynczy otwarty obiekt
+    if (colorsMountedRef.current) applyMultiRef.current({ strokeColor: primaryColor, fillColor: secondaryColor }, 'Zmiana koloru obiektów', 'multi-color');
+    colorsMountedRef.current = true;
   }, [primaryColor, secondaryColor]);
+
+  // Gradient i tekstura z paska opcji trafiają do ustawień narzędzi (osobno od kolorów, żeby otwarcie obiektu
+  // z własnym gradientem / teksturą nie nadpisywało jego kolorów obrysu i wypełnienia)
+  useEffect(() => {
+    setVectorShapeSettings((prev) => ({ ...prev, fillGradient, fillTexture }));
+    setLineAndCurveSettings((prev) => ({ ...prev, fillGradient, fillTexture }));
+  }, [fillGradient, fillTexture]);
+
+  // Zmiana koloru głównego / dodatkowego przez użytkownika wraca do kolorów wzoru z tych kolorów
+  useEffect(() => {
+    setFillTexOpts((o) => (o.fg !== undefined || o.bgc !== undefined ? { ...o, fg: undefined, bgc: undefined } : o));
+  }, [primaryColor, secondaryColor]);
+
+  /**
+   * Po otwarciu obiektu wektorowego (kliknięcie w niego) pasek opcji pokazuje jego gradient i teksturę, a nie ostatnio
+   * wybrane: rodzaj, kąt, odwrócenie i punkty gradientu oraz wzór, skalę, kąt, tło i kolory tekstury.
+   */
+  const adoptObjectFill = (s: { fillGradient?: ShapeGradient; fillTexture?: TextureFill }) => {
+    const g = s.fillGradient;
+    if (g && g.stops?.length >= 2) {
+      const stops = g.stops.map((x) => ({ ...x }));
+      setFillGradOpts({ type: g.type, angle: g.angle, reverse: g.reverse });
+      setGradientSettings((prev) => ({ ...prev, stops }));
+      const preset = [...BUILTIN_GRADIENTS, ...loadUserGradients()].find((x) => sameStops(stops, x.stops));
+      setGradientPresetId(preset ? preset.id : '');
+    }
+    const t = s.fillTexture;
+    if (t) setFillTexOpts((o) => ({ ...o, id: t.id, scale: t.scale, angle: t.angle, bg: !!t.bg, fg: t.fg, bgc: t.bg || undefined }));
+  };
+  const handleObjectVectorShapeSettings = (n: Partial<VectorShapeSettings>) => {
+    handleUpdateVectorShapeSettings(n);
+    adoptObjectFill(n);
+  };
+  const handleObjectLineAndCurveSettings = (n: Partial<LineAndCurveSettings>) => {
+    handleUpdateLineAndCurveSettings(n);
+    adoptObjectFill(n);
+  };
 
   // ---- Sesja wektorowa (linia, krzywa, figura) ----
   const [isLiveVectorSessionActive, setIsLiveVectorSessionActive] = useState(false);
@@ -558,7 +778,49 @@ export default function App() {
   const setGridVisible = settingState('grid');
   const rulersVisible = cfg.rulers;
   const setRulersVisible = settingState('rulers');
+  /** „Pokazuj efekty”: wyłączone ukrywa na płótnie korekcje, filtry i stylizacje (dane warstw bez zmian, eksport zawsze z efektami). Nie jest zapamiętywane. */
+  const [effectsVisible, setEffectsVisibleState] = useState(true);
+  const setEffectsVisible = (v: boolean | ((p: boolean) => boolean)) => {
+    const next = typeof v === 'function' ? v(!fxView.hidden) : v;
+    fxView.hidden = !next;
+    setEffectsVisibleState(next);
+    for (const t of tabsRef.current) t.engine.refreshEffectsView();
+    bumpEngineRevision();
+  };
   const [rightTab, setRightTab] = useState<'color' | 'props' | 'nav'>('color');
+  // Wysokość górnego panelu po prawej (Kolor / Właściwości / Nawigator): stała, zapamiętywana; zawartość przewija się suwakiem
+  const RIGHT_TOP_KEY = 'figura.rightTopH.v1';
+  const RIGHT_TOP_DEFAULT = 400;
+  const [rightTopH, setRightTopH] = useState<number>(() => {
+    const v = Number(persist.get(RIGHT_TOP_KEY));
+    return Number.isFinite(v) && v >= 100 ? v : RIGHT_TOP_DEFAULT;
+  });
+  const rightColRef = useRef<HTMLDivElement>(null);
+  // Tab w głównym oknie chowa / przywraca panele po prawej, pasek narzędzi i pasek opcji narzędzia (stan elementów zostaje)
+  const [uiHidden, setUiHidden] = useState(false);
+  const startRightSplit = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = rightTopH;
+    let last = startH;
+    const clamp = (h: number) => {
+      const total = rightColRef.current?.clientHeight ?? 800;
+      return Math.round(Math.max(100, Math.min(total - 140, h)));
+    };
+    const move = (ev: PointerEvent) => {
+      last = clamp(startH + ev.clientY - startY);
+      setRightTopH(last);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.style.cursor = '';
+      persist.set(RIGHT_TOP_KEY, String(last));
+    };
+    document.body.style.cursor = 'row-resize';
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
   // Rozmiar obszaru płótna na ekranie (dla ramki widoku w Nawigatorze)
   const [viewSize, setViewSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
   const [bottomTab, setBottomTab] = useState<'layers' | 'channels' | 'history'>('layers');
@@ -621,10 +883,12 @@ export default function App() {
 
   // ---- Widok (powiększenie i przesunięcie) ----
   // Każda zakładka ma własne powiększenie i przesunięcie: zmiana widoku w jednym dokumencie nie rusza pozostałych
-  const [views, setViews] = useState<Record<string, TabView>>({ tab_1: { zoom: 1, pan: ZERO_PAN } });
+  const [views, setViews] = useState<Record<string, TabView>>((): Record<string, TabView> => (settings.get().startupMode === 'empty' ? {} : { tab_1: { zoom: 1, pan: ZERO_PAN } }));
   const activeView = views[activeTabId];
   const zoom = activeView?.zoom ?? 1;
   const panOffset = activeView?.pan ?? ZERO_PAN;
+  const viewAngle = activeView?.angle ?? 0;
+  const viewFlip = !!activeView?.flip;
   const setZoom = useCallback((z: number | ((prev: number) => number)) => {
     const id = activeTabIdRef.current;
     setViews((prev) => {
@@ -640,9 +904,32 @@ export default function App() {
       return prev[id] && cur.pan.x === p.x && cur.pan.y === p.y ? prev : { ...prev, [id]: { ...cur, pan: p } };
     });
   }, []);
+  /** Ustawia obrót widoku aktywnej zakładki (stopnie); wartość jest normalizowana do −180..180. */
+  const setViewAngle = useCallback((a: number | ((prev: number) => number)) => {
+    const id = activeTabIdRef.current;
+    setViews((prev) => {
+      const cur = prev[id] ?? { zoom: 1, pan: ZERO_PAN };
+      const next = normAngle(typeof a === 'function' ? a(cur.angle ?? 0) : a);
+      return next === (cur.angle ?? 0) && prev[id] ? prev : { ...prev, [id]: { ...cur, angle: next } };
+    });
+  }, []);
+  const toggleViewFlip = useCallback(() => {
+    const id = activeTabIdRef.current;
+    setViews((prev) => {
+      const cur = prev[id] ?? { zoom: 1, pan: ZERO_PAN };
+      return { ...prev, [id]: { ...cur, flip: !cur.flip } };
+    });
+  }, []);
+  const resetViewRotation = useCallback(() => {
+    const id = activeTabIdRef.current;
+    setViews((prev) => {
+      const cur = prev[id];
+      return cur && ((cur.angle ?? 0) !== 0 || cur.flip) ? { ...prev, [id]: { ...cur, angle: 0, flip: false } } : prev;
+    });
+  }, []);
   /** Ustawia widok konkretnej zakładki (także takiej, która dopiero staje się aktywna). */
   const setViewOf = useCallback((id: string, zoomValue: number) => {
-    setViews((prev) => ({ ...prev, [id]: { zoom: zoomValue, pan: ZERO_PAN } }));
+    setViews((prev) => ({ ...prev, [id]: { ...prev[id], zoom: zoomValue, pan: ZERO_PAN } }));
   }, []);
 
   const ZOOM_MIN = 0.05;
@@ -653,7 +940,11 @@ export default function App() {
     const vh = viewSize.height;
     if (vw <= 0 || vh <= 0 || w <= 0 || h <= 0) return;
     const margin = 24;
-    const z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.min((vw - margin * 2) / w, (vh - margin * 2) / h)));
+    // przy obróconym widoku prostokąt zajmuje w widoku obszar opisany na nim po obrocie
+    const ar = (normAngle(viewAngle) * Math.PI) / 180;
+    const rw = Math.abs(w * Math.cos(ar)) + Math.abs(h * Math.sin(ar));
+    const rh = Math.abs(w * Math.sin(ar)) + Math.abs(h * Math.cos(ar));
+    const z = Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.min((vw - margin * 2) / rw, (vh - margin * 2) / rh)));
     const zr = Math.floor(z * 1000) / 1000;
     setZoom(zr);
     setPanOffset({ x: -(x + w / 2 - engine.width / 2) * zr, y: -(y + h / 2 - engine.height / 2) * zr });
@@ -687,7 +978,7 @@ export default function App() {
       ...(f.hardness ? { hardness: clampPct(f.hardness(s.hardness)) } : {}),
       ...(f.spacing ? { spacing: clampSpacing(f.spacing(s.spacing)) } : {}),
     });
-    // przezroczystość (w narzędziach: Intensywność, Krycie) to alfa koloru głównego, wspólna dla wszystkich narzędzi pędzlowych
+    // krycie (w narzędziach: Intensywność, Krycie) to alfa koloru głównego, wspólna dla wszystkich narzędzi pędzlowych
     if (f.opacity && supportsOpacity(tool)) {
       const fo = f.opacity;
       setPrimaryColor((prev) => ({ ...prev, a: pctToAlpha(Math.max(1, fo(alphaToPct(prev.a)))) }));
@@ -698,6 +989,7 @@ export default function App() {
     else if (tool === 'color-replace') setColorReplaceSettings(apply);
     else if (tool === 'stamp') setStampSettings(apply);
     else if (tool === 'deform') setDeformSettings(apply);
+    else if (tool === 'patch') setPatchSettings((s) => ({ ...s, ...(f.size ? { size: clampSize(f.size(s.size)) } : {}), ...(f.hardness ? { hardness: clampPct(f.hardness(s.hardness)) } : {}) }));
   }, []);
 
   /** Składa dokument obiektu inteligentnego do jednej bitmapy i zapisuje go w obiekcie dokumentu nadrzędnego; nic nie robi, gdy zawartość się nie zmieniła. */
@@ -705,7 +997,7 @@ export default function App() {
     if (!tab?.smart) return;
     const parent = tabsRef.current.find((t) => t.id === tab.smart!.parentTabId);
     if (!parent) return;
-    const fig = tab.engine.saveToFigFile();
+    const fig = tab.engine.saveToFigFile(false);
     if (fig === tab.smart.origFig) return;
     const canvas = tab.engine.getCompositeFlatCanvas();
     const png = canvas.toDataURL('image/png');
@@ -739,7 +1031,7 @@ export default function App() {
     const obj = cur.engine.vec.findSmart(layerId, objectId);
     if (!obj) return;
     void (async () => {
-      const child = new GraphicEngine('Obiekt inteligentny.fig', obj.docW, obj.docH);
+      const child = new GraphicEngine('Obiekt inteligentny.ryc', obj.docW, obj.docH);
       child.dpi = cur.engine.dpi;
       if (obj.fig) {
         const ok = await child.loadFromFigFile(obj.fig);
@@ -751,7 +1043,7 @@ export default function App() {
         id: `tab_${Date.now()}`,
         title: `Obiekt inteligentny`,
         engine: child,
-        smart: { parentTabId: cur.id, layerId, objectId, origFig: obj.fig ? child.saveToFigFile() : child.saveToFigFile() },
+        smart: { parentTabId: cur.id, layerId, objectId, origFig: child.saveToFigFile(false) },
       };
       setTabs((prev) => {
         const at = prev.findIndex((t) => t.id === cur.id);
@@ -781,6 +1073,40 @@ export default function App() {
     return () => setDiskReadyHook(null);
   }, [bumpEngineRevision]);
 
+  // ---- Czcionki systemowe ----
+  // Czcionki, których brakowało w otwartym dokumencie (po nazwie): gdy użytkownik je zainstaluje, teksty odświeżają się same
+  const missingFontsRef = useRef(new Map<GraphicEngine, Set<string>>());
+  const reportMissingFonts = (eng: GraphicEngine, docName: string) => {
+    const missing = eng.vec.usedFontFamilies().filter((f) => !isFontAvailable(f));
+    if (missing.length === 0) return;
+    missingFontsRef.current.set(eng, new Set(missing));
+    const list = missing.length > 3 ? `${missing.slice(0, 3).join(', ')} i ${missing.length - 3} więcej` : missing.join(', ');
+    showToast(`W „${docName}” użyto czcionek, których nie ma w tym komputerze: ${list}. Teksty mają czcionkę zastępczą, ale nazwy są zachowane w pliku, więc po zainstalowaniu czcionki wrócą do właściwego wyglądu.`, 9000);
+  };
+  useEffect(() => {
+    // katalog czcionek wczytuje się dopiero przy pierwszym użyciu listy czcionek (pierwsze wejście w narzędzie Tekst), a nie przy starcie
+    setFontsChangedHook(() => {
+      clearTextCaches();
+      const back: string[] = [];
+      for (const t of tabsRef.current) {
+        t.engine.vec.refreshFonts();
+        const miss = missingFontsRef.current.get(t.engine);
+        if (miss) {
+          for (const f of [...miss]) {
+            if (isFontAvailable(f)) {
+              miss.delete(f);
+              back.push(f);
+            }
+          }
+          if (miss.size === 0) missingFontsRef.current.delete(t.engine);
+        }
+      }
+      if (back.length) showToast(`Czcionka ${[...new Set(back)].join(', ')} jest już dostępna: teksty zostały odświeżone`, 5000);
+      bumpEngineRevision();
+    });
+    return () => setFontsChangedHook(null);
+  }, [bumpEngineRevision, showToast]);
+
   /** Ponownie wczytuje z dysku wszystkie obrazy z dysku użyte w bieżącym dokumencie (po zmianie plików w czasie pracy). */
   const refreshDiskImages = useCallback(() => {
     const seen = new Set<string>();
@@ -803,7 +1129,11 @@ export default function App() {
       return;
     }
     const ref = await pickDiskImage();
-    if (!ref) return;
+    if (!ref) {
+      const why = takeDiskPickError();
+      if (why) showToast(`Nie udało się wczytać obrazu: ${why}`);
+      return;
+    }
     if (engine.getActiveLayer() !== act) return;
     engine.finishOpenSessions();
     engine.vec.settle();
@@ -838,6 +1168,15 @@ export default function App() {
     bumpEngineRevision();
   };
 
+  /** Logo w pasku tytułu: wychodzi z edycji do ekranu powitalnego, nie zamykając żadnego dokumentu (zakładki zostają na pasku). */
+  const goToWelcome = () => {
+    if (!activeTab) return;
+    engine.finishOpenSessions();
+    flushSmartTab(activeTab);
+    setWelcomeOpen(true);
+    bumpEngineRevision();
+  };
+
   /**
    * Zatwierdza wszystko, co jest w toku w aktywnej zakładce (rysowany obiekt, przekształcenie, gradient, wiadro),
    * zanim aktywna stanie się inna zakładka. Dzięki temu rozpoczęty obiekt zostaje w dokumencie, w którym go zaczęto.
@@ -864,6 +1203,7 @@ export default function App() {
     }
     for (const t of tabsNow) if (dropped.has(t.id) && t.id !== id) flushSmartTab(t);
     const remaining = tabsNow.filter((t) => !dropped.has(t.id));
+    dropBackups([...dropped]);
     setTabs(remaining);
     setViews((prev) => {
       const next = { ...prev };
@@ -873,7 +1213,7 @@ export default function App() {
     if (dropped.has(activeTabIdRef.current)) {
       // Zamknięcie ostatniej zakładki zostawia pusty obszar roboczy (bez aktywnego dokumentu)
       const back = closing.smart && remaining.find((t) => t.id === closing.smart!.parentTabId);
-      setActiveTabId((back ?? remaining[0])?.id ?? '');
+      setActiveTabIdRaw((back ?? remaining[0])?.id ?? ''); // bez gaszenia ekranu powitalnego: zamknięcie zakładki z poziomu powitalnego go nie zamyka
     }
     bumpEngineRevision();
   };
@@ -886,7 +1226,7 @@ export default function App() {
     if (bgMode !== 'white') newDoc.initDefaultLayers(bgMode === 'none' ? 'none' : { r: secondaryColor.r, g: secondaryColor.g, b: secondaryColor.b });
     const newTab: DocumentTab = {
       id: `tab_${Date.now()}`,
-      title: title.replace(/\.fig$/, ''),
+      title: title.replace(/\.(ryc|fig)$/, ''),
       engine: newDoc,
       file: null,
       savedMark: newDoc.historyMark(),
@@ -900,6 +1240,18 @@ export default function App() {
     bumpEngineRevision();
   };
 
+  /** Karta „Ulubione formaty” na ekranie powitalnym: od razu nowy dokument o zapamiętanym rozmiarze i dpi, z jednostką formatu jako bieżącą. */
+  const handleCreateFromFavorite = (f: FavoriteFormat) => {
+    const { w, h } = favoritePx(f);
+    const err = GraphicEngine.checkDocSize(w, h);
+    if (err) {
+      showToast(`Nie można utworzyć dokumentu z tego formatu: ${err}`);
+      return;
+    }
+    setLengthUnit(f.unit);
+    handleCreateNewDocument(`obraz${tabs.length + 1}.ryc`, w, h, f.dpi);
+  };
+
   // ---------------------------------------------------------------------------------------------
   // Plik: otwieranie, zapis, eksport, zamykanie. Te same reguły w przeglądarce i w Tauri, różnice kryje `platform`.
   // ---------------------------------------------------------------------------------------------
@@ -909,16 +1261,18 @@ export default function App() {
   const [propsOpen, setPropsOpen] = useState(false);
   const [unsavedDlg, setUnsavedDlg] = useState<{ names: string[]; action: 'close' | 'exit'; resolve: (a: UnsavedAnswer) => void } | null>(null);
   const [recentList, setRecentList] = useState<RecentItem[]>(() => recents.list());
+  const favoriteList = useFavoriteFormats();
   useEffect(() => recents.subscribe(() => setRecentList(recents.list())), []);
   /** Trwa pytanie o zapis albo zamykanie: kolejne próby zamknięcia są ignorowane. */
   const closingRef = useRef(false);
   /** Program się zamyka: `beforeunload` nie pyta już o niezapisane zmiany. */
   const exitingRef = useRef(false);
 
+  const [missingRecent, setMissingRecent] = useState<RecentItem | null>(null);
   const handleOpenFilePicker = () => void handleOpen();
 
   /** Dodaje gotowy silnik jako nową zakładkę i ją uaktywnia. */
-  const addDocumentTab = (eng: GraphicEngine, title: string, file: FileRef | null, extra?: { size?: number | null; savedAt?: number | null }) => {
+  const addDocumentTab = (eng: GraphicEngine, title: string, file: FileRef | null, extra?: { size?: number | null; savedAt?: number | null; dirty?: boolean }) => {
     leaveActiveTab();
     const tab: DocumentTab = {
       id: `tab_${Date.now()}_${tabSeq.current++}`,
@@ -926,7 +1280,8 @@ export default function App() {
       engine: eng,
       file,
       savedMark: eng.historyMark(),
-      savedMeta: eng.metaRevision,
+      // dirty: dokument przywrócony z kopii zapasowej jest od razu „niezapisany”
+      savedMeta: extra?.dirty ? -1 : eng.metaRevision,
       savedAt: extra?.savedAt ?? null,
       fileSize: extra?.size ?? null,
     };
@@ -941,22 +1296,25 @@ export default function App() {
   const openImageBytes = async (data: Uint8Array, baseName: string): Promise<boolean> => {
     const url = URL.createObjectURL(new Blob([data as BlobPart]));
     try {
-      const img = await new Promise<HTMLImageElement>((res, rej) => {
-        const i = new Image();
-        i.onload = () => res(i);
-        i.onerror = () => rej(new Error('decode'));
-        i.src = url;
+      // duży plik: komunikat na czas dekodowania i budowy dokumentu (ukrywany przed ewentualnym komunikatem o błędzie)
+      await withBusyToast('Wczytywanie obrazu… Zaczekaj, duży plik chwilę potrwa', data.length, async () => {
+        const img = await new Promise<HTMLImageElement>((res, rej) => {
+          const i = new Image();
+          i.onload = () => res(i);
+          i.onerror = () => rej(new Error('decode'));
+          i.src = url;
+        });
+        const doc = new GraphicEngine(baseName, img.naturalWidth || img.width, img.naturalHeight || img.height);
+        doc.initDefaultLayers('none');
+        doc.importImage(img, baseName);
+        // obraz jest jedyną warstwą: pusta „Warstwa 1” z inicjalizacji i historia importu są zbędne
+        doc.layers.splice(0, 1);
+        doc.activeLayerIndex = 0;
+        doc.clearHistory();
+        const dpi = sniffDpi(data);
+        if (dpi && dpi > 1 && dpi < 5000) doc.dpi = dpi;
+        addDocumentTab(doc, baseName, null, { size: data.length });
       });
-      const doc = new GraphicEngine(baseName, img.naturalWidth || img.width, img.naturalHeight || img.height);
-      doc.initDefaultLayers('none');
-      doc.importImage(img, baseName);
-      // obraz jest jedyną warstwą: pusta „Warstwa 1” z inicjalizacji i historia importu są zbędne
-      doc.layers.splice(0, 1);
-      doc.activeLayerIndex = 0;
-      doc.clearHistory();
-      const dpi = sniffDpi(data);
-      if (dpi && dpi > 1 && dpi < 5000) doc.dpi = dpi;
-      addDocumentTab(doc, baseName, null, { size: data.length });
       return true;
     } catch {
       showToast(`Nie udało się wczytać obrazu „${baseName}”`);
@@ -966,7 +1324,7 @@ export default function App() {
     }
   };
 
-  /** Otwiera wczytany plik: .fig jako dokument, obraz jako nowy dokument. */
+  /** Otwiera wczytany plik: .ryc jako dokument, obraz jako nowy dokument. */
   const openFileData = async (f: OpenedFile): Promise<boolean> => {
     const name = f.ref.name;
     const lower = name.toLowerCase();
@@ -980,11 +1338,11 @@ export default function App() {
         return true;
       }
     }
-    if (lower.endsWith('.fig') || lower.endsWith('.json')) {
+    if (lower.endsWith('.ryc') || lower.endsWith('.json')) {
       const eng = new GraphicEngine(name, 800, 600);
       let ok = false;
       try {
-        ok = await eng.loadFromFigFile(new TextDecoder().decode(f.data));
+        ok = await withBusyToast('Otwieranie pliku… Zaczekaj, duży plik chwilę potrwa', f.data.length, () => eng.loadFromFigFile(new TextDecoder().decode(f.data)));
       } catch {
         ok = false;
       }
@@ -993,10 +1351,72 @@ export default function App() {
         return false;
       }
       addDocumentTab(eng, base, f.ref, { size: f.data.length, savedAt: f.modified ?? null });
-      void recents.add(f.ref);
+      reportMissingFonts(eng, base);
+      void recents.add(f.ref).then(() => queueRecentThumb(f.ref, eng));
       return true;
     }
+    if (lower.endsWith('.pdn')) return openPdnBytes(f.data, base);
+    if (lower.endsWith('.psd') || lower.endsWith('.psb')) return openPsdBytes(f.data, base, lower.endsWith('.psb') ? 'psb' : 'psd');
     return openImageBytes(f.data, base);
+  };
+
+  /** Import pliku Paint.NET: nowy dokument z warstwami (nazwa, widoczność, krycie, tryb mieszania). Nie wiąże go z plikiem .pdn, więc zapis pyta o miejsce i tworzy .ryc. */
+  const openPdnBytes = async (data: Uint8Array, base: string): Promise<boolean> => {
+    try {
+      const unsupported = await withBusyToast('Importowanie pliku Paint.NET… Zaczekaj, duży plik chwilę potrwa', data.length, async () => {
+        const doc = await parsePdn(data);
+        const { json, unsupported } = pdnToProjectJson(doc, base);
+        const eng = new GraphicEngine(`${base}.ryc`, doc.width, doc.height);
+        if (!(await eng.loadFromFigFile(json))) throw new Error('nie udało się zbudować dokumentu');
+        addDocumentTab(eng, base, null, { dirty: true });
+        return unsupported;
+      });
+      if (unsupported.length) showToast(`Tryb mieszania bez odpowiednika w Figurze: ${unsupported.join(', ')}. Warstwy dostały tryb Normalny.`);
+      return true;
+    } catch (e: any) {
+      showToast(`Nie udało się zaimportować „${base}.pdn”: ${e?.message ?? e}`);
+      return false;
+    }
+  };
+
+  /**
+   * Import pliku Photoshopa (.psd, .psb): nowy dokument z warstwami, grupami, maskami, korekcjami, stylami i tekstem (patrz core/PsdImport.ts).
+   * Podobnie jak przy Paint.NET dokument nie jest związany z plikiem źródłowym, więc zapis pyta o miejsce i tworzy .ryc.
+   */
+  const openPsdBytes = async (data: Uint8Array, base: string, ext: string): Promise<boolean> => {
+    try {
+      const notes = await withBusyToast('Importowanie pliku Photoshopa… Zaczekaj, duży plik chwilę potrwa', data.length, async () => {
+        const res = await importPsd(data, base);
+        const eng = new GraphicEngine(`${base}.ryc`, res.width, res.height);
+        if (!(await eng.loadFromFigFile(res.json))) throw new Error('nie udało się zbudować dokumentu');
+        addDocumentTab(eng, base, null, { dirty: true });
+        reportMissingFonts(eng, base);
+        return res.notes;
+      });
+      if (notes.length) showToast(`Import ${base}.${ext}: ${notes.slice(0, 4).join('; ')}${notes.length > 4 ? ` … (+${notes.length - 4})` : ''}`);
+      return true;
+    } catch (e: any) {
+      showToast(`Nie udało się zaimportować „${base}.${ext}”: ${e?.message ?? e}`);
+      return false;
+    }
+  };
+
+  const handleImportPsd = async () => {
+    try {
+      const files = await openFiles([{ name: 'Photoshop (*.psd, *.psb)', extensions: ['psd', 'psb'] }], true);
+      for (const f of files) await openFileData(f);
+    } catch (e: any) {
+      showToast(`Nie udało się zaimportować pliku: ${e?.message ?? e}`);
+    }
+  };
+
+  const handleImportPdn = async () => {
+    try {
+      const files = await openFiles([{ name: 'Paint.NET (*.pdn)', extensions: ['pdn'] }], true);
+      for (const f of files) await openFileData(f);
+    } catch (e: any) {
+      showToast(`Nie udało się zaimportować pliku: ${e?.message ?? e}`);
+    }
   };
 
   const handleOpen = async () => {
@@ -1008,6 +1428,173 @@ export default function App() {
     }
   };
 
+  // Pliki, którymi uruchomiono program (podwójne kliknięcie .ryc w Eksploratorze), oraz pliki z kolejnych uruchomień
+  // (wtyczka single-instance przysyła je do działającego okna). Ref: słuchacz ma zawsze świeże `openFileData`.
+  // ---------------------------------------------------------------------------------------------
+  // Kopia zapasowa (autozapis w tle) i przywracanie po awarii. Szczegóły: core/Recovery.ts, src-tauri/src/recovery.rs.
+  // ---------------------------------------------------------------------------------------------
+  /** Znacznik sesji w nazwach kopii: kopie z przerwanej sesji nie zlewają się z bieżącymi. */
+  const backupSession = useRef(Date.now().toString(36));
+  const backupId = (tabId: string) => `s${backupSession.current}_${tabId}`;
+  /** Stan dokumentu (historia + metadane) w chwili ostatniej kopii: bez zmiany nic nie jest zapisywane. */
+  const backupMarks = useRef(new Map<string, { mark: object | null; meta: number }>());
+  const backupRunning = useRef(false);
+  const pointerDownRef = useRef(false);
+  const [recoveryEntries, setRecoveryEntries] = useState<RecoveryEntry[] | null>(null);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+
+  /** Usuwa kopie podanych zakładek (zapisane albo świadomie zamknięte dokumenty). */
+  const dropBackups = (tabIds: string[]) => {
+    const ids: string[] = [];
+    for (const id of tabIds) {
+      if (backupMarks.current.delete(id)) ids.push(backupId(id));
+    }
+    void recovery.remove(ids);
+  };
+
+  const runBackup = async () => {
+    for (const t of tabsRef.current) {
+      if (t.smart) continue;
+      if (!tabDirty(t)) {
+        // wrócił do zapisanego stanu (np. cofnięto zmiany): kopia nie jest już potrzebna
+        if (backupMarks.current.has(t.id)) dropBackups([t.id]);
+        continue;
+      }
+      const mark = t.engine.historyMark();
+      const meta = t.engine.metaRevision;
+      const last = backupMarks.current.get(t.id);
+      if (last && last.mark === mark && last.meta === meta) continue;
+      try {
+        const container = await buildContainer(t.engine);
+        await recovery.write(backupId(t.id), { title: t.title, path: t.file?.path ?? null, savedAt: Date.now(), width: t.engine.width, height: t.engine.height }, container);
+        backupMarks.current.set(t.id, { mark, meta });
+        // dokument zamknięto lub zapisano w trakcie kopiowania: ta kopia jest już zbędna
+        if (!tabsRef.current.some((x) => x.id === t.id) || !tabDirty(t)) dropBackups([t.id]);
+      } catch (e) {
+        console.warn('Figura: nie udało się zapisać kopii zapasowej', e);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!recoverySupported() || !cfg.autosaveEnabled) return;
+    const down = () => (pointerDownRef.current = true);
+    const up = () => (pointerDownRef.current = false);
+    window.addEventListener('pointerdown', down, true);
+    window.addEventListener('pointerup', up, true);
+    window.addEventListener('pointercancel', up, true);
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    const tick = async () => {
+      if (backupRunning.current) return;
+      // w trakcie pociągnięcia pędzla nie obciążamy interfejsu: kopia poczeka chwilę
+      if (pointerDownRef.current) {
+        retry = setTimeout(() => void tick(), 1500);
+        return;
+      }
+      backupRunning.current = true;
+      try {
+        await runBackup();
+      } finally {
+        backupRunning.current = false;
+      }
+    };
+    const iv = setInterval(() => void tick(), cfg.autosaveSeconds * 1000);
+    return () => {
+      clearInterval(iv);
+      if (retry) clearTimeout(retry);
+      window.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('pointerup', up, true);
+      window.removeEventListener('pointercancel', up, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cfg.autosaveEnabled, cfg.autosaveSeconds]);
+
+  /** „Przywróć wszystkie”: otwiera każdą kopię w nowej zakładce jako niezapisaną i kasuje kopie, które się udało wczytać. */
+  const restoreBackups = async () => {
+    if (!recoveryEntries || recoveryBusy) return;
+    setRecoveryBusy(true);
+    const done: string[] = [];
+    let failed = 0;
+    for (const e of recoveryEntries) {
+      try {
+        const eng = new GraphicEngine(e.title, e.width, e.height);
+        const text = await containerToProjectText(await recovery.read(e.id));
+        if (!(await eng.loadFromFigFile(text))) throw new Error('loadFromFigFile');
+        addDocumentTab(eng, e.title, null, { dirty: true });
+        reportMissingFonts(eng, e.title);
+        done.push(e.id);
+      } catch (err) {
+        failed++;
+        console.warn('Figura: nie udało się przywrócić kopii', e.id, err);
+      }
+    }
+    if (done.length) {
+      setTabs((prev) => prev.filter((t) => !(t.id === 'tab_1' && !t.file && prev.length > 1 && !tabDirty(t))));
+      await recovery.remove(done);
+    }
+    if (failed) showToast(`Nie udało się przywrócić ${failed} z ${recoveryEntries.length} dokumentów (kopie zostały na dysku)`);
+    setRecoveryEntries(null);
+    setRecoveryBusy(false);
+  };
+  const discardBackups = async () => {
+    await recovery.clear();
+    setRecoveryEntries(null);
+  };
+
+  /** Do czasu sprawdzenia, czy program uruchomiono z plikiem, pokazujemy samo tło (bez pustego dokumentu i nieustawionego płótna). */
+  const [launchPending, setLaunchPending] = useState(() => isTauri());
+  const openFileDataRef = useRef(openFileData);
+  openFileDataRef.current = openFileData;
+  useEffect(() => {
+    const open = async (files: OpenedFile[]) => {
+      for (const f of files) await openFileDataRef.current(f);
+    };
+    void launchFiles()
+      .then(async (files) => {
+        if (!files.length) return;
+        // Start z pliku: domyślny pusty dokument (lub pusty obszar roboczy) z ustawień startowych jest pomijany
+        let opened = 0;
+        for (const f of files) if (await openFileDataRef.current(f)) opened++;
+        if (opened) setTabs((prev) => prev.filter((t) => !(t.id === 'tab_1' && !t.file && prev.length > 1 && !tabDirty(t))));
+      })
+      .finally(() => {
+        setLaunchPending(false);
+        // po awarii zostają kopie zapasowe: proponujemy ich przywrócenie
+        void recovery.list().then((l) => {
+          if (l.length) setRecoveryEntries(l);
+        });
+      });
+    return onOpenFilesRequest((files) => void open(files));
+  }, []);
+
+  /** Okno odinstalowania; `exit`: program uruchomiono tylko po to (z `--uninstall`), więc anulowanie go zamyka. */
+  const [uninstallDlg, setUninstallDlg] = useState<{ exit: boolean } | null>(null);
+  // Lista zainstalowanych aplikacji Windows: przy pierwszym uruchomieniu wpis powstaje automatycznie (bez pytania), przy
+  // kolejnych jest tylko po cichu poprawiany, gdy program przeniesiono / zaktualizowano. `--uninstall` otwiera okno odinstalowania.
+  useEffect(() => {
+    if (!fileAssoc.supported()) return;
+    void (async () => {
+      if (await appInstall.isUninstallLaunch()) {
+        setUninstallDlg({ exit: true });
+        return;
+      }
+      if (firstRunState.pending()) await appInstall.register().catch(() => {});
+      else await appInstall.refresh();
+    })();
+    return onUninstallRequest(() => setUninstallDlg({ exit: false }));
+  }, []);
+  const cancelUninstall = () => {
+    const exit = uninstallDlg?.exit;
+    setUninstallDlg(null);
+    if (exit) void appWindow.destroy();
+  };
+
+  const finishFirstRun = (status: FileAssocStatus | null) => {
+    firstRunState.done();
+    setFirstRunOpen(false);
+    if (status?.associated) showToast(status.thumbnails ? 'Pliki .ryc są skojarzone z Figurą (miniaturki włączone)' : 'Pliki .ryc są skojarzone z Figurą');
+  };
+
   const handleOpenRecent = async (item: RecentItem) => {
     try {
       const ref = await recents.resolve(item);
@@ -1015,18 +1602,41 @@ export default function App() {
       try {
         f = ref ? await readRef(ref) : null;
       } catch (err: any) {
-        // Tauri: brak dostępu do ścieżki z poprzedniej sesji (zakres fs) albo plik zniknął: pozwól wskazać plik w oknie wyboru, które daje dostęp
-        if (isTauri() && item.path) {
-          showToast(`Brak dostępu do „${item.name}” (${err?.message ?? err}). Wskaż plik w oknie, aby go otworzyć.`);
+        if (!(isTauri() && item.path)) throw err;
+        const kind = fsErrorKind(err);
+        if (kind === 'forbidden') {
+          // Ścieżka poza zakresem `fs` (w TAURI.md: stały `fs:scope` z `{ "path": "**" }` usuwa ten przypadek). Ostatnia deska
+          // ratunku: okno wyboru, które dopisuje plik do zakresu na czas sesji.
+          showToast(`Brak dostępu do „${item.name}”: dodaj stały zakres fs w capabilities (TAURI.md). Wskaż plik, aby go teraz otworzyć.`);
           f = await pickFileNear(item.path, OPEN_FILTERS);
           if (!f) return;
+        } else if (kind === 'notfound') {
+          setMissingRecent(item);
+          return;
         } else throw err;
       }
       if (!f) {
-        showToast(`Nie można otworzyć „${item.name}”: plik został przeniesiony, usunięty albo brak dostępu`);
-        if (!ref || !(item.hasHandle && ref.handle)) recents.remove(item.id);
+        setMissingRecent(item);
         return;
       }
+      await openFileData(f);
+    } catch (e: any) {
+      showToast(`Nie udało się otworzyć pliku: ${e?.message ?? e}`);
+    }
+  };
+
+  const answerMissing = async (a: MissingAnswer) => {
+    const item = missingRecent;
+    setMissingRecent(null);
+    if (!item || a === 'cancel') return;
+    if (a === 'remove') {
+      recents.remove(item.id);
+      return;
+    }
+    try {
+      const f = isTauri() ? await pickFileNear(item.path ?? item.name, OPEN_FILTERS) : (await openFiles(OPEN_FILTERS, false))[0] ?? null;
+      if (!f) return; // anulowano: nic nie robimy
+      recents.remove(item.id);
       await openFileData(f);
     } catch (e: any) {
       showToast(`Nie udało się otworzyć pliku: ${e?.message ?? e}`);
@@ -1049,7 +1659,7 @@ export default function App() {
     }
   };
 
-  /** Zapisuje dokument jako .fig. `forceAsk` = „Zapisz jako”. Zwraca false po anulowaniu albo błędzie. */
+  /** Zapisuje dokument jako .ryc. `forceAsk` = „Zapisz jako”. Zwraca false po anulowaniu albo błędzie. */
   const saveTab = async (tab: DocumentTab, forceAsk = false): Promise<boolean> => {
     if (tab.smart) {
       // Obiekt inteligentny nie ma własnego pliku: jego zawartość trafia do dokumentu nadrzędnego, który zapisujemy
@@ -1060,17 +1670,41 @@ export default function App() {
     tab.engine.finishOpenSessions();
     for (const t of tabsRef.current) if (t.smart && t.smart.parentTabId === tab.id) flushSmartTab(t);
     try {
-      const bytes = new TextEncoder().encode(tab.engine.saveToFigFile());
-      const ref = await saveFile(bytes, `${safeFileName(tab.title)}.fig`, FIG_FILTERS, tab.file ?? null, forceAsk || !canWriteInPlace(tab.file));
-      if (!ref) return false;
+      // Okno „Zapisz jako” pokazuje się PRZED kodowaniem (saveFile woła dostawcę danych dopiero po wyborze miejsca), więc duży
+      // obraz nie każe czekać na okno i nic się nie koduje, gdy użytkownik anuluje. Na czas kodowania duży dokument dostaje komunikat.
+      const heavy = tab.engine.width * tab.engine.height >= BUSY_TOAST_MIN_PX;
+      const enc: { bytes: Uint8Array | null; mark: object | null; meta: number } = { bytes: null, mark: null, meta: 0 };
+      const ref = await saveFile(
+        async () => {
+          if (heavy) {
+            showToast('Kompresowanie obrazu… Zaczekaj, zapis dużego obrazu chwilę potrwa', BUSY_TOAST_MS);
+            await nextPaint();
+          }
+          // stan zapisywanego dokumentu zapamiętujemy tuż przed (długim) kodowaniem: zmiany zrobione w jego trakcie zostają „niezapisane”
+          enc.mark = tab.engine.historyMark();
+          enc.meta = tab.engine.metaRevision;
+          enc.bytes = new TextEncoder().encode(await tab.engine.saveToFigFileAsync());
+          return enc.bytes;
+        },
+        `${safeFileName(tab.title)}.ryc`,
+        FIG_FILTERS,
+        tab.file ?? null,
+        forceAsk || !canWriteInPlace(tab.file)
+      );
+      if (heavy) hideToast();
+      if (!ref || !enc.bytes) return false;
+      const bytes = enc.bytes;
+      const markAtSave = enc.mark;
+      const metaAtSave = enc.meta;
       tab.file = ref;
       tab.title = ref.name.replace(/\.[^/.]+$/, '');
       tab.engine.title = ref.name;
-      tab.savedMark = tab.engine.historyMark();
-      tab.savedMeta = tab.engine.metaRevision;
+      tab.savedMark = markAtSave;
+      tab.savedMeta = metaAtSave;
       tab.savedAt = Date.now();
       tab.fileSize = bytes.length;
-      void recents.add(ref);
+      dropBackups([tab.id]);
+      void recents.add(ref).then(() => queueRecentThumb(ref, tab.engine));
       bumpEngineRevision();
       return true;
     } catch (e: any) {
@@ -1138,6 +1772,7 @@ export default function App() {
     try {
       if (!(await resolveUnsaved(tabsRef.current.filter((t) => !t.smart), 'close'))) return false;
       for (const t of tabsRef.current) t.engine.finishOpenSessions();
+      dropBackups(tabsRef.current.map((t) => t.id));
       setTabs([]);
       setViews({});
       setActiveTabId('');
@@ -1154,6 +1789,12 @@ export default function App() {
     try {
       if (!(await resolveUnsaved(tabsRef.current.filter((t) => !t.smart), 'exit'))) return;
       exitingRef.current = true;
+      // poprawne zamknięcie: kopie zapasowe nie są już potrzebne
+      // kończymy trwającą kopię, żeby nie zostawiła pliku po poprawnym zamknięciu
+      for (let i = 0; i < 50 && backupRunning.current; i++) await new Promise((r) => setTimeout(r, 100));
+      // nie ruszamy kopii z przerwanej sesji, na których przywrócenie program jeszcze czeka
+      if (recoveryEntries) dropBackups([...backupMarks.current.keys()]);
+      else await recovery.clear();
       if (appWindow.isNative()) {
         await saveWindowStateNow();
         await appWindow.destroy();
@@ -1174,10 +1815,29 @@ export default function App() {
   /** Zapisuje plik wyeksportowany z okna „Eksportuj”. */
   const handleExportFile = async (opts: ExportOptions, fileName: string): Promise<boolean> => {
     const info = formatInfo(opts.format);
-    const bytes = await encodeExport(engine, opts);
-    const ref = await saveFile(bytes, fileName, [{ name: `${info.label} (*.${info.ext})`, extensions: [info.ext] }], null, true);
-    if (ref) showToast(`Wyeksportowano: ${ref.name}`);
-    return !!ref;
+    // jak przy zapisie: najpierw okno wyboru pliku, kodowanie dopiero po jego zatwierdzeniu (z komunikatem dla dużych obrazów)
+    const heavy = engine.width * engine.height >= BUSY_TOAST_MIN_PX;
+    try {
+      const ref = await saveFile(
+        async () => {
+          if (heavy) {
+            showToast('Kompresowanie obrazu… Zaczekaj, eksport dużego obrazu chwilę potrwa', BUSY_TOAST_MS);
+            await nextPaint();
+          }
+          return encodeExport(engine, opts);
+        },
+        fileName,
+        [{ name: `${info.label} (*.${info.ext})`, extensions: [info.ext] }],
+        null,
+        true
+      );
+      if (ref) showToast(`Wyeksportowano: ${ref.name}`);
+      else if (heavy) hideToast();
+      return !!ref;
+    } catch (e) {
+      if (heavy) hideToast();
+      throw e;
+    }
   };
 
   const openFileDialog = (which: 'export' | 'print' | 'props') => {
@@ -1199,6 +1859,8 @@ export default function App() {
     saveAs: handleSaveAs,
     saveAll: () => void handleSaveAll(),
     exportAs: () => openFileDialog('export'),
+    importPdn: () => void handleImportPdn(),
+    importPsd: () => void handleImportPsd(),
     print: () => openFileDialog('print'),
     properties: () => openFileDialog('props'),
     close: () => void requestCloseTab(activeTabIdRef.current),
@@ -1235,6 +1897,41 @@ export default function App() {
     return ids.length > 0 ? { idx: engine.layers.indexOf(l), ids } : null;
   }, [engine]);
 
+  // Zaznaczono kilka obiektów wektorowych (narzędzie zaznaczania obiektów): pasek opcji pokazuje ich wspólne ustawienia
+  const multiSel = useMemo(() => {
+    if (activeTool !== 'vector-select') return null;
+    const l = engine.getActiveLayer();
+    if (!l || !l.vectorTarget) return null;
+    const idx = engine.layers.indexOf(l);
+    const sel = engine.vec.selectedObjects(idx);
+    return sel && sel.ids.length >= 2 ? sel : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engine, activeTool, engineRevision]);
+  const multiSelKey = multiSel ? multiSel.ids.join(',') : '';
+
+  const applyMulti = useCallback(
+    (patch: MultiPatch, description: string, key: string): boolean => {
+      const vs = vectorSelection();
+      if (!vs || vs.ids.length < 2) return false;
+      const ok = engine.vec.updateObjectSettings(vs.idx, vs.ids, (o) => patchObject(o, patch), description, key);
+      if (ok) bumpEngineRevision();
+      return ok;
+    },
+    [engine, vectorSelection, bumpEngineRevision]
+  );
+  applyMultiRef.current = applyMulti;
+
+  useEffect(() => {
+    if (!multiSel) return;
+    const withGrad = multiSel.objects.find((o) => (o.kind === 'shape' || o.kind === 'path') && (o.settings.fillMode === 'gradient' || o.settings.fillMode === 'texture'));
+    if (withGrad && (withGrad.kind === 'shape' || withGrad.kind === 'path')) adoptObjectFill(withGrad.settings);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [multiSelKey]);
+  /** Nowy gradient / tekstura z paska opcji trafia do zaznaczonych obiektów, które mają takie wypełnienie. */
+  const applyMultiFill = (g?: ShapeGradient, t?: TextureFill) => {
+    if (!multiSel) return;
+    applyMulti({ fillGradient: g, fillTexture: t }, 'Zmiana wypełnienia obiektów', 'multi-fill');
+  };
   /** Co skopiowano ostatnio w programie: obiekty wektorowe czy raster (decyduje, co wkleić na warstwę wektorową). */
   const lastCopyRef = useRef<'objects' | 'raster' | null>(null);
 
@@ -1312,6 +2009,11 @@ export default function App() {
     }
     if (engine.getActiveLayer()?.vectorTarget) {
       const vs = vectorSelection();
+      // zaznaczenie pikseli (narzędzia zaznaczenia) bez zaznaczonego obiektu: wycinanie tylko kopiuje obraz rastrowy, niczego nie usuwa
+      if (!vs && engine.selectionManager.hasActiveSelection) {
+        if (engine.copy()) lastCopyRef.current = 'raster';
+        return;
+      }
       if (!vs) showToast('Zaznacz obiekty wektorowe, aby je wyciąć');
       else if (!engine.vec.cutObjects(vs.idx, vs.ids)) showToast('Nie można wyciąć: warstwa jest zablokowana');
       else lastCopyRef.current = 'objects';
@@ -1340,6 +2042,12 @@ export default function App() {
     }
     if (engine.getActiveLayer()?.vectorTarget) {
       const vs = vectorSelection();
+      if (!vs && engine.selectionManager.hasActiveSelection) {
+        // zaznaczenie pikseli bez zaznaczonego obiektu: kopiowany jest obraz rastrowy (piksele warstwy w zaznaczeniu)
+        lastCopyRef.current = 'raster';
+        engine.copy();
+        return;
+      }
       if (!vs) showToast('Zaznacz obiekty wektorowe, aby je skopiować');
       else if (engine.vec.copyObjects(vs.idx, vs.ids)) lastCopyRef.current = 'objects';
       return;
@@ -1415,6 +2123,146 @@ export default function App() {
     });
   }, [engine, bumpEngineRevision, showToast, pasteExternalBlob, blobToCanvas, pasteExternalAsSmart]);
 
+  // ---------------------------------------------------------------------------------------------------------------
+  // Przeciąganie plików z dysku na okno programu (cały ekran, nie tylko płótno)
+  //  - .ryc: od razu w nowych zakładkach,
+  //  - obrazy: dialog „do aktywnej warstwy / nowa warstwa / nowy dokument” (bez otwartego dokumentu: od razu nowy dokument).
+  // W Tauri `dragDropEnabled` ma zostać `false` (TAURI.md), wtedy WebView2 podaje pliki zwykłym zdarzeniem `drop`.
+  // ---------------------------------------------------------------------------------------------------------------
+  const [dragActive, setDragActive] = useState(false);
+  const [dropImages, setDropImages] = useState<DropItem[] | null>(null);
+
+  const decodeImageFile = (file: File): Promise<HTMLImageElement> =>
+    new Promise((res, rej) => {
+      const url = URL.createObjectURL(file);
+      const i = new Image();
+      i.onload = () => {
+        URL.revokeObjectURL(url);
+        res(i);
+      };
+      i.onerror = () => {
+        URL.revokeObjectURL(url);
+        rej(new Error('decode'));
+      };
+      i.src = url;
+    });
+
+  /** Obraz z dysku jako zawartość do przesunięcia na aktywnej warstwie (jak wklejenie; na warstwie wektorowej: obiekt inteligentny). */
+  const pasteDroppedImage = (file: File) => {
+    leaveActiveTab();
+    if (engine.getActiveLayer()?.vectorTarget) {
+      void blobToCanvas(file).then(pasteExternalAsSmart);
+      return;
+    }
+    const why = engine.pixelEditBlockReason();
+    if (why) {
+      showToast(why);
+      return;
+    }
+    pasteExternalBlob(file);
+  };
+
+  const openDropped = async (items: DropItem[]) => {
+    const g = groupDropItems(items);
+    for (const p of g.projects) {
+      try {
+        const data = new Uint8Array(await p.file.arrayBuffer());
+        let handle: any = null;
+        try {
+          handle = p.handle ? await p.handle : null;
+        } catch {
+          handle = null;
+        }
+        const ref: FileRef = handle?.kind === 'file' ? { name: p.file.name, handle } : { name: p.file.name };
+        await openFileData({ ref, data, modified: p.file.lastModified });
+      } catch (e: any) {
+        showToast(`Nie udało się otworzyć „${p.file.name}”: ${e?.message ?? e}`);
+      }
+    }
+    if (g.images.length) {
+      if (!activeTab) {
+        // brak otwartego dokumentu: nie ma do czego dodawać, więc każdy obraz otwiera się jako dokument
+        for (const im of g.images) await openImageBytes(new Uint8Array(await im.file.arrayBuffer()), baseNameOf(im.file.name));
+      } else setDropImages(g.images);
+    }
+    if (g.other.length) {
+      const names = g.other.map((o) => o.file.name);
+      showToast(g.projects.length + g.images.length === 0 ? `Nieobsługiwany typ pliku: ${names.slice(0, 3).join(', ')}${names.length > 3 ? '…' : ''}` : `Pominięto ${names.length} plik(ów) nieobsługiwanego typu`, 3500);
+    }
+  };
+
+  const answerDropImages = async (a: DropImagesAnswer) => {
+    const items = dropImages;
+    setDropImages(null);
+    if (!items || a === 'cancel') return;
+    try {
+      if (a === 'active') {
+        pasteDroppedImage(items[0].file);
+      } else if (a === 'doc') {
+        for (const im of items) await openImageBytes(new Uint8Array(await im.file.arrayBuffer()), baseNameOf(im.file.name));
+      } else {
+        leaveActiveTab();
+        let n = 0;
+        for (const im of items) {
+          try {
+            engine.importImage(await decodeImageFile(im.file), baseNameOf(im.file.name), true);
+            n++;
+          } catch {
+            showToast(`Nie udało się wczytać obrazu „${im.file.name}”`);
+          }
+        }
+        if (n) {
+          bumpEngineRevision();
+          showToast(n === 1 ? 'Dodano nową warstwę' : `Dodano ${n} nowe warstwy`);
+        }
+      }
+    } catch (e: any) {
+      showToast(`Nie udało się dodać obrazu: ${e?.message ?? e}`);
+    }
+  };
+
+  const openDroppedRef = useRef(openDropped);
+  openDroppedRef.current = openDropped;
+  useEffect(() => {
+    let depth = 0;
+    const blocked = () => dialogStack.top() !== null; // przy otwartym oknie dialogowym upuszczanie jest wyłączone
+    const onEnter = (e: DragEvent) => {
+      if (!dragHasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      depth++;
+      if (!blocked()) setDragActive(true);
+    };
+    const onOver = (e: DragEvent) => {
+      if (!dragHasFiles(e.dataTransfer)) return;
+      e.preventDefault(); // bez tego przeglądarka otworzyłaby plik w oknie zamiast go upuścić
+      e.dataTransfer!.dropEffect = blocked() ? 'none' : 'copy';
+    };
+    const onLeave = (e: DragEvent) => {
+      if (!dragHasFiles(e.dataTransfer)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDragActive(false);
+    };
+    const onDrop = (e: DragEvent) => {
+      if (!dragHasFiles(e.dataTransfer)) return;
+      e.preventDefault();
+      depth = 0;
+      setDragActive(false);
+      if (blocked()) return;
+      const items = collectDropItems(e.dataTransfer!);
+      if (items.length) void openDroppedRef.current(items);
+    };
+    window.addEventListener('dragenter', onEnter);
+    window.addEventListener('dragover', onOver);
+    window.addEventListener('dragleave', onLeave);
+    window.addEventListener('drop', onDrop);
+    return () => {
+      window.removeEventListener('dragenter', onEnter);
+      window.removeEventListener('dragover', onOver);
+      window.removeEventListener('dragleave', onLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, []);
+
   /** Wkleja ze schowka systemowego lub wewnętrznego bufora aplikacji; na warstwie wektorowej wkleja obiekty albo raster jako obiekt inteligentny. */
   /**
    * Wkleja jeden skopiowany obiekt jak świeżo narysowany: zatwierdza obiekt (lub obiekty) dotychczas edytowany, a wklejony
@@ -1431,7 +2279,7 @@ export default function App() {
     engine.vec.clearSelection();
     const obj = engine.vec.takePasteCopy(inPlace);
     if (!obj) return false;
-    const tool: ToolType = obj.kind === 'line' ? 'line' : obj.kind === 'path' ? 'bezier' : obj.kind === 'smart' ? 'smart-object' : obj.kind === 'text' ? 'text' : 'shapes';
+    const tool: ToolType = obj.kind === 'line' ? 'line' : obj.kind === 'path' || (obj.kind === 'text' && !!obj.path) ? 'bezier' : obj.kind === 'smart' ? 'smart-object' : obj.kind === 'text' ? 'text' : 'shapes';
     setVectorPasteRequest((r) => ({ n: (r?.n ?? 0) + 1, object: obj }));
     setActiveToolRaw(tool);
     bumpEngineRevision();
@@ -1575,6 +2423,9 @@ export default function App() {
 
   const isLiveVectorSessionActiveRef = useRef(false);
   isLiveVectorSessionActiveRef.current = isLiveVectorSessionActive;
+  /** Polecenia ze wszystkich menu (z aktualnym stanem), którym użytkownik może przypisać skrót. Odświeżane przy każdym renderze. */
+  const menuCommandsRef = useRef<MenuCommand[]>([]);
+  const liveCommandsRef = useRef<() => MenuCommand[]>(() => []);
 
   // ---- Skróty klawiszowe ----
   useEffect(() => {
@@ -1599,17 +2450,53 @@ export default function App() {
         }
         return;
       }
+      // Tab: ukrycie / pokazanie pasków i paneli, ale tylko w głównym oknie - przy otwartym oknie dodatkowym (efekt, import, nowy,
+      // ustawienia, wyszukiwarka poleceń itd.) Tab działa jak zwykle (przeskakiwanie między polami)
+      if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        const dialogOpen = !!document.querySelector('[role="dialog"], [data-testid="command-search"]');
+        const inPopup = activeEl?.getAttribute('aria-expanded') === 'true' || !!activeEl?.closest('[role="listbox"], [role="menu"]');
+        if (!dialogOpen && !inPopup) {
+          e.preventDefault();
+          if (activeEl && activeEl !== document.body) activeEl.blur();
+          setUiHidden((h) => !h);
+          return;
+        }
+      }
       const isTextEditing =
         activeEl?.tagName === 'TEXTAREA' ||
         (activeEl?.tagName === 'INPUT' &&
           (activeEl as HTMLInputElement).type === 'text' &&
           !(e.ctrlKey || e.metaKey));
 
+      if (e.key === 'F5' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        e.preventDefault(); // bez tego F5 przeładowałoby okno
+        setBrushDlgOpen((o) => !o);
+        return;
+      }
       // Plik: kody klawiszy zamiast znaków, bo Ctrl+Alt to na polskiej klawiaturze AltGr (Ctrl+Alt+S wysyła „ś”)
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'Enter') {
         e.preventDefault();
         fa.properties();
         return;
+      }
+      // Skróty narzędzi i poleceń z menu ustawione przez użytkownika (Ctrl / Alt + klawisz); wbudowane niżej mają pierwszeństwo,
+      // bo ich kombinacje są zarezerwowane i nie da się ich przypisać.
+      const combo = comboFromEvent(e);
+      // Ctrl/Alt+Backspace w polu tekstowym kasuje słowo, więc nie uruchamia skrótu (np. Wypełnij kolorem)
+      const typingBackspace = combo?.endsWith('backspace') && (activeEl?.tagName === 'TEXTAREA' || (activeEl?.tagName === 'INPUT' && !(activeEl as HTMLInputElement).readOnly && ['text', 'search', 'number', 'password'].includes((activeEl as HTMLInputElement).type)) || !!activeEl?.isContentEditable);
+      if (combo && !typingBackspace && (e.ctrlKey || e.metaKey || e.altKey)) {
+        const t = toolForKey(combo, !!engine.getActiveLayer()?.vectorTarget);
+        if (t) {
+          e.preventDefault();
+          setActiveTool(t);
+          return;
+        }
+        const cmd = liveCommandsRef.current().find((c) => !c.builtin && commandKey(c.id) === combo);
+        if (cmd) {
+          e.preventDefault();
+          if (!cmd.disabled) cmd.run();
+          return;
+        }
       }
       if (e.ctrlKey || e.metaKey) {
         if (e.code === 'KeyS') {
@@ -1684,10 +2571,6 @@ export default function App() {
           e.preventDefault();
           handlePaste(e.shiftKey);
           return;
-        } else if (e.key === 't' || e.key === 'T') {
-          e.preventDefault();
-          setActiveTool('transform-content');
-          return;
         } else if (e.key === 'n' || e.key === 'N') {
           e.preventDefault();
           setIsNewDocModalOpen(true);
@@ -1720,9 +2603,14 @@ export default function App() {
       }
 
       const key = e.key.toLowerCase();
-      const keyTool = e.ctrlKey || e.metaKey ? null : toolForKey(key, !!engine.getActiveLayer()?.vectorTarget);
+      const plain = !(e.ctrlKey || e.metaKey || e.altKey);
+      const keyTool = plain && combo ? toolForKey(combo, !!engine.getActiveLayer()?.vectorTarget) : null;
+      const keyCmd = plain && combo && !keyTool ? liveCommandsRef.current().find((c) => !c.builtin && commandKey(c.id) === combo) : undefined;
       if (keyTool) setActiveTool(keyTool);
-      else if (key === 'x') {
+      else if (keyCmd) {
+        e.preventDefault();
+        if (!keyCmd.disabled) keyCmd.run();
+      } else if (key === 'x') {
         setPrimaryColor(secondaryColor);
         setSecondaryColor(primaryColor);
       } else if (e.code === 'BracketLeft' || e.code === 'BracketRight' || e.key === '[' || e.key === ']' || e.key === '{' || e.key === '}') {
@@ -1785,6 +2673,134 @@ export default function App() {
     }
     engine.removeActiveLayer();
     bumpEngineRevision();
+  };
+  // ---- Menu obiektów wektorowych (kliknięcie zaznaczonego obiektu): kolejność, odbicia, powielanie, operacje logiczne ----
+  const [objMenu, setObjMenu] = useState<{ x: number; y: number; caps: ObjectMenuCaps } | null>(null);
+  const [arrayDlg, setArrayDlg] = useState<'grid' | 'circle' | null>(null);
+  const [offsetDlg, setOffsetDlg] = useState<{ allClosed: boolean; allOpen: boolean } | null>(null);
+  /** Możliwości aktualnego zaznaczenia obiektów wektorowych (null = brak zaznaczenia); wspólne dla menu i poleceń ze skrótami. */
+  const objectCaps = (): ObjectMenuCaps | null => {
+    const vs = vectorSelection();
+    const sel = vs ? engine.vec.selectedObjects(vs.idx) : null;
+    if (!sel || sel.objects.length === 0) return null;
+    const o = sel.objects;
+    return {
+        count: o.length,
+        areas: o.filter(isAreaObject).length,
+        canJoin: canJoin(o),
+        canOffset: canOffsetObjects(o),
+        canSplit: o.filter((p) => p.kind === 'line' || p.kind === 'path' || p.kind === 'shape').length >= 2,
+        hasOpenPath: o.some((p) => (p.kind === 'path' && !p.closed && p.nodes.length > 2) || (p.kind === 'text' && !!p.path && !p.path.closed && p.path.nodes.length > 2)),
+        hasShapes: o.some((p) => p.kind === 'shape'),
+        hasHoles: o.some((p) => p.kind === 'path' && !!p.holes?.length),
+        canTextOnPath: canTextOnPath(o),
+        hasPathText: o.some((p) => p.kind === 'text' && !!p.path),
+    };
+  };
+  const openObjectMenu = (x: number, y: number) => {
+    const caps = objectCaps();
+    if (caps) setObjMenu({ x, y, caps });
+  };
+  /** Wykonuje operację z `VectorTools` na zaznaczonych obiektach jako jedną akcję historii. */
+  const runObjectTool = (make: (objs: VectorObject[]) => ToolPlan | null, description: string, notApplicable = 'Ta operacja nie ma zastosowania do zaznaczonych obiektów') => {
+    const vs = vectorSelection();
+    if (!vs) return;
+    engine.vec.settle();
+    const sel = engine.vec.selectedObjects(vs.idx);
+    const plan = sel ? make(sel.objects) : null;
+    if (!plan) {
+      showToast(notApplicable);
+      return;
+    }
+    const ids = engine.vec.applyPlan(vs.idx, sel!.ids, plan, description);
+    if (ids.length === 0 && plan.add.length > 0) showToast('Nie można wykonać operacji: warstwa jest zablokowana');
+    else if (ids.length === 0 && plan.remove.length > 0) showToast('Wynik operacji jest pusty: obiekty zniknęły');
+    setActiveToolRaw('vector-select');
+    bumpEngineRevision();
+  };
+  const handleObjectAction = (a: ObjectMenuAction) => {
+    setObjMenu(null);
+    const vs = vectorSelection();
+    if (!vs) return;
+    const page = { width: engine.width, height: engine.height };
+    switch (a.type) {
+      case 'order':
+        engine.vec.arrangeObjects(vs.idx, vs.ids, a.mode);
+        bumpEngineRevision();
+        break;
+      case 'flip':
+        runObjectTool((o) => flipInPlace(o, a.axis), a.axis === 'x' ? 'Odbicie poziome obiektów' : 'Odbicie pionowe obiektów');
+        break;
+      case 'mirror':
+        runObjectTool((o) => mirrorCopies(o, a.side), 'Kopia lustrzana obiektów');
+        break;
+      case 'array':
+        engine.vec.settle();
+        setArrayDlg(a.mode);
+        break;
+      case 'duplicate':
+        opDuplicate();
+        break;
+      case 'offset': {
+        engine.vec.settle();
+        const sel = engine.vec.selectedObjects(vs.idx);
+        const objs = (sel?.objects ?? []).filter((x) => x.kind === 'line' || x.kind === 'shape' || x.kind === 'path');
+        if (objs.length === 0) {
+          showToast('Zaznacz linię, krzywą lub kształt');
+          break;
+        }
+        const isClosed = (x: VectorObject) => x.kind === 'shape' || (x.kind === 'path' && x.closed && x.nodes.length > 2);
+        setOffsetDlg({ allClosed: objs.every(isClosed), allOpen: objs.every((x) => !isClosed(x)) });
+        break;
+      }
+      case 'align':
+        runObjectTool((o) => alignObjects(o, a.mode, page), 'Wyrównanie obiektów', 'Obiekty są już wyrównane');
+        break;
+      case 'distribute':
+        runObjectTool((o) => distributeObjects(o, a.axis), 'Rozmieszczenie obiektów', 'Obiekty są już rozmieszczone równomiernie');
+        break;
+      case 'boolean':
+        runObjectTool((o) => booleanOp(o, a.op), 'Operacja logiczna na kształtach', 'Zaznacz co najmniej dwa kształty lub krzywe zamknięte');
+        break;
+      case 'join':
+        runObjectTool((o) => joinPaths(o), 'Łączenie krzywych', 'Zaznaczone krzywe nie stykają się końcami');
+        break;
+      case 'split':
+        runObjectTool((o) => {
+          const r = splitAtIntersections(o);
+          return r && r.cuts > 0 ? r : null;
+        }, 'Podział w miejscach przecięcia', 'Zaznaczone obiekty nie przecinają się');
+        break;
+      case 'close':
+        runObjectTool((o) => closePaths(o), 'Zamknięcie krzywych', 'Brak krzywych otwartych do zamknięcia');
+        break;
+      case 'toCurve':
+        runObjectTool((o) => convertToCurves(o), 'Zamiana kształtów na krzywe', 'Brak kształtów do zamiany');
+        break;
+      case 'release':
+        runObjectTool((o) => releaseCompound(o), 'Rozdzielenie krzywej z otworami', 'Brak krzywych z otworami');
+        break;
+      case 'textOnPath':
+        runObjectTool((o) => textOnPath(o), 'Tekst wzdłuż ścieżki', 'Zaznacz jeden tekst i jedną linię, krzywą lub kształt');
+        break;
+      case 'textReverse':
+        runObjectTool((o) => reverseTextPath(o), 'Odwrócenie ścieżki tekstu', 'Brak tekstu ułożonego na ścieżce');
+        break;
+      case 'textOffPath':
+        runObjectTool((o) => releaseTextPath(o), 'Zwolnienie tekstu ze ścieżki', 'Brak tekstu ułożonego na ścieżce');
+        break;
+      case 'delete':
+        opRemove();
+        break;
+    }
+  };
+  const applyOffset = (r: OffsetResult) => {
+    setOffsetDlg(null);
+    runObjectTool((o) => offsetObjects(o, r.distance, r.side), 'Odsunięcie krzywej', 'Nie udało się utworzyć krzywej równoległej');
+  };
+  const applyArray = (mode: 'grid' | 'circle', grid: GridParams, circle: CircleParams) => {
+    setArrayDlg(null);
+    runObjectTool((o) => (mode === 'grid' ? gridCopies(o, grid) : circleCopies(o, circle)), mode === 'grid' ? 'Kopie w siatce' : 'Kopie na okręgu');
   };
   const opDuplicate = () => {
     const vs = vectorSelection();
@@ -1903,6 +2919,9 @@ export default function App() {
           gridVisible,
           rulersVisible,
           guidesVisible,
+          effectsVisible,
+          viewFlipped: viewFlip,
+          viewRotated: normAngle(viewAngle) !== 0 || viewFlip,
         }
       : null,
     {
@@ -1911,10 +2930,14 @@ export default function App() {
       fitWindow: viewFitWindow,
       fitSelection: viewFitSelection,
       actualSize: viewActualSize,
+      rotateView: (d) => setViewAngle((a) => a + d),
+      flipView: toggleViewFlip,
+      resetRotation: resetViewRotation,
       setUnit: setLengthUnit,
       toggleGrid: () => setGridVisible((v) => !v),
       toggleRulers: () => setRulersVisible((v) => !v),
       toggleGuides: () => setGuidesVisible((v) => !v),
+      toggleEffects: () => setEffectsVisible((v) => !v),
     }
   );
   const openLayerProps = (kind: 'blend' | 'opacity') => {
@@ -1979,6 +3002,7 @@ export default function App() {
       bumpEngineRevision();
     },
     setOnlyActive: setCorrOnlyActive,
+    repeatEffect,
   };
   const activeForMenu = activeTab ? engine.getActiveLayer() : null;
   const layersMenu = buildLayersMenu(
@@ -1996,6 +3020,8 @@ export default function App() {
           canStyles: engine.canHaveStyles(activeForMenu),
           canBakeEffects: engine.applyEffectsMode !== 'none',
           onlyActive: corrOnlyActive,
+          lastFilter: lastEffects.filter ? correctionName(lastEffects.filter.type) : null,
+          lastCorrection: lastEffects.correction ? correctionName(lastEffects.correction.type) : null,
         } as LayersMenuState)
       : null,
     layersMenuActions
@@ -2013,6 +3039,8 @@ export default function App() {
       saveAs: handleSaveAs,
       saveAll: () => void handleSaveAll(),
       exportAs: () => openFileDialog('export'),
+      importPdn: () => void handleImportPdn(),
+      importPsd: () => void handleImportPsd(),
       print: () => openFileDialog('print'),
       properties: () => openFileDialog('props'),
       close: () => void requestCloseTab(activeTabIdRef.current),
@@ -2086,6 +3114,14 @@ export default function App() {
         flushPendingSessions();
         setSelOffsetDlg(true);
       },
+      openSmooth: () => {
+        flushPendingSessions();
+        setSelSmoothDlg(true);
+      },
+      openBorder: () => {
+        flushPendingSessions();
+        setSelBorderDlg(true);
+      },
       saveSelection: () => {
         flushPendingSessions();
         const id = engine.saveSelectionToChannel('replace', null);
@@ -2109,9 +3145,10 @@ export default function App() {
     engine.fillOrClearActive(color);
     bumpEngineRevision();
   };
+  const symState = useSymmetry();
   const editMenu = buildEditMenu(
     activeTab
-      ? { canUndo: engine.canUndo(), canRedo: engine.canRedo(), history: engine.historyEntries(), snap: snapEnabled }
+      ? { canUndo: engine.canUndo(), canRedo: engine.canRedo(), history: engine.historyEntries(), snap: snapEnabled, symmetry: symState }
       : null,
     {
       undo: () => {
@@ -2150,12 +3187,130 @@ export default function App() {
       fillPrimary: () => fillSelectionWith(primaryColor),
       fillSecondary: () => fillSelectionWith(secondaryColor),
       toggleSnap: () => setSnapEnabled((v) => !v),
+      setSymmetry: (patch) => symmetry.set(patch),
       openSettings: () => setSettingsOpen(true),
+      openBrush: () => setBrushDlgOpen(true),
+      openGradient: () => setGradientDlgOpen(true),
     }
   );
 
+  const menuGroups: [string, MenuEntry[]][] = [
+    ['Plik', fileMenu],
+    ['Edycja', editMenu],
+    ['Zaznacz', selectionMenu],
+    ['Widok', viewMenu],
+    ['Obraz', imageMenu],
+    ['Warstwy', layersMenu],
+  ];
+  const menuCommands: MenuCommand[] = [];
+  for (const [g, m] of menuGroups) collectMenuCommands(g, m, [], menuCommands);
+  menuCommandsRef.current = menuCommands.slice();
+  /** Polecenia z menu prawego przycisku na obiektach (dostępne zgodnie z aktualnym zaznaczeniem) i na węźle krzywej. */
+  const contextCommands = (): MenuCommand[] => {
+    const caps = objectCaps();
+    const G = 'Obiekty';
+    const defs: [string, ObjectMenuAction, (c: ObjectMenuCaps) => boolean][] = [
+      ['Kolejność › Na wierzch', { type: 'order', mode: 'front' }, () => true],
+      ['Kolejność › O jedno wyżej', { type: 'order', mode: 'forward' }, () => true],
+      ['Kolejność › O jedno niżej', { type: 'order', mode: 'backward' }, () => true],
+      ['Kolejność › Na spód', { type: 'order', mode: 'back' }, () => true],
+      ['Odbicie › Poziomo', { type: 'flip', axis: 'x' }, () => true],
+      ['Odbicie › Pionowo', { type: 'flip', axis: 'y' }, () => true],
+      ['Kopia lustrzana › Po lewej', { type: 'mirror', side: 'left' }, () => true],
+      ['Kopia lustrzana › Po prawej', { type: 'mirror', side: 'right' }, () => true],
+      ['Kopia lustrzana › Powyżej', { type: 'mirror', side: 'up' }, () => true],
+      ['Kopia lustrzana › Poniżej', { type: 'mirror', side: 'down' }, () => true],
+      ['Kopia lustrzana › Symetria w obu osiach', { type: 'mirror', side: 'all' }, () => true],
+      ['Powielanie › Kopie w siatce', { type: 'array', mode: 'grid' }, () => true],
+      ['Powielanie › Kopie na okręgu', { type: 'array', mode: 'circle' }, () => true],
+      ['Powielanie › Duplikuj obiekty', { type: 'duplicate' }, () => true],
+      ['Wyrównaj › Do lewej', { type: 'align', mode: 'left' }, () => true],
+      ['Wyrównaj › Do środka w poziomie', { type: 'align', mode: 'hcenter' }, () => true],
+      ['Wyrównaj › Do prawej', { type: 'align', mode: 'right' }, () => true],
+      ['Wyrównaj › Do góry', { type: 'align', mode: 'top' }, () => true],
+      ['Wyrównaj › Do środka w pionie', { type: 'align', mode: 'vcenter' }, () => true],
+      ['Wyrównaj › Do dołu', { type: 'align', mode: 'bottom' }, () => true],
+      ['Rozmieść › Równe odstępy w poziomie', { type: 'distribute', axis: 'x' }, (c) => c.count >= 3],
+      ['Rozmieść › Równe odstępy w pionie', { type: 'distribute', axis: 'y' }, (c) => c.count >= 3],
+      ['Kształty › Dodaj (suma)', { type: 'boolean', op: 'union' }, (c) => c.areas >= 2],
+      ['Kształty › Wytnij dolnym z górnego', { type: 'boolean', op: 'minus-back' }, (c) => c.areas >= 2],
+      ['Kształty › Wytnij górnym z dolnego', { type: 'boolean', op: 'minus-front' }, (c) => c.areas >= 2],
+      ['Kształty › Część wspólna', { type: 'boolean', op: 'intersect' }, (c) => c.areas >= 2],
+      ['Kształty › Wyklucz (bez części wspólnej)', { type: 'boolean', op: 'xor' }, (c) => c.areas >= 2],
+      ['Krzywe › Odsuń…', { type: 'offset' }, (c) => c.canOffset],
+      ['Krzywe › Połącz krzywe', { type: 'join' }, (c) => c.canJoin],
+      ['Krzywe › Podziel w przecięciach', { type: 'split' }, (c) => c.canSplit],
+      ['Krzywe › Zamknij krzywą', { type: 'close' }, (c) => c.hasOpenPath],
+      ['Krzywe › Zamień na krzywą', { type: 'toCurve' }, (c) => c.hasShapes],
+      ['Krzywe › Tekst wzdłuż ścieżki', { type: 'textOnPath' }, (c) => c.canTextOnPath],
+      ['Krzywe › Odwróć strony tekstu na ścieżce', { type: 'textReverse' }, (c) => c.hasPathText],
+      ['Krzywe › Zwolnij tekst ze ścieżki', { type: 'textOffPath' }, (c) => c.hasPathText],
+      ['Krzywe › Rozdziel krzywą z otworami', { type: 'release' }, (c) => c.hasHoles],
+      ['Usuń obiekt', { type: 'delete' }, () => true],
+    ];
+    const out: MenuCommand[] = defs.map(([name, action, ok]) => ({
+      id: `${G}/${name}`,
+      group: G,
+      name,
+      builtin: false,
+      disabled: !caps || !ok(caps),
+      run: () => {
+        const c = objectCaps();
+        if (c && ok(c)) handleObjectAction(action);
+      },
+    }));
+    return [...out, ...nodeCommands()];
+  };
+  const contextCommandsRef = useRef(contextCommands);
+  contextCommandsRef.current = contextCommands;
+  /** Wszystkie polecenia ze skrótami (menu + menu kontekstowe) w aktualnym stanie. */
+  liveCommandsRef.current = () => [...menuCommandsRef.current, ...contextCommandsRef.current()];
+  menuCommands.push(...contextCommands());
+  // Ctrl+F: zamiast paska wyszukiwania przeglądarki otwieramy wyszukiwarkę narzędzi i poleceń
+  useEffect(() => {
+    const onFind = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyF') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSearchOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onFind, true);
+    return () => window.removeEventListener('keydown', onFind, true);
+  }, []);
+  const searchEl = searchOpen ? (
+    <CommandSearch
+      onClose={() => setSearchOpen(false)}
+      items={(() => {
+        const hasDoc = tabs.length > 0;
+        const vecLayer = !!engine.getActiveLayer()?.vectorTarget;
+        const out: SearchItem[] = TOOL_KEY_DEFS.map((d) => ({
+          id: 'tool:' + d.id,
+          kind: 'tool',
+          name: d.name,
+          hint: toolKeyLabel(d.id) && toolKeyLabel(d.id) !== 'brak' ? toolKeyLabel(d.id)! : 'narzędzie',
+          disabled: !hasDoc || (!!d.vector && !vecLayer),
+          run: () => setActiveTool(d.id),
+        }));
+        for (const c of menuCommands) out.push({ id: 'cmd:' + c.id, kind: 'command', name: c.name, hint: c.group, disabled: c.disabled, run: c.run });
+        return out;
+      })()}
+    />
+  ) : null;
+  // do menu wchodzą aktualne skróty użytkownika jako podpowiedź po prawej stronie
+  const hFile = withShortcutHints('Plik', fileMenu);
+  const hEdit = withShortcutHints('Edycja', editMenu);
+  const hSel = withShortcutHints('Zaznacz', selectionMenu);
+  const hView = withShortcutHints('Widok', viewMenu);
+  const hImage = withShortcutHints('Obraz', imageMenu);
+  const hLayers = withShortcutHints('Warstwy', layersMenu);
+
+  if (launchPending) return <div className="h-screen w-screen bg-[color:var(--h-1e1e1e,#1e1e1e)]" />;
+
+  const titleBarTabs = tabs.map((t) => ({ id: t.id, title: smartTabTitle(t), accent: t.smart ? SMART_TAB_COLOR : undefined, hint: t.smart ? 'Obiekt inteligentny: po zamknięciu lub powrocie do głównej zakładki zawartość jest składana do bitmapy' : undefined, dirty: tabDirty(t) }));
+
   if (!activeTab) {
-    // Wszystkie zakładki zamknięte: tylko Nowy i Otwórz mają sens, reszta menu jest wyłączona
+    // Wszystkie zakładki zamknięte (albo ekran powitalny wywołany logo, zakładki wtedy zostają na pasku): tylko Nowy i Otwórz mają sens, reszta menu jest wyłączona
     const idleHandlers = Object.fromEntries(
       Object.entries(menuHandlers).map(([k, v]) => [k, typeof v === 'function' && k !== 'onOpenSettings' ? () => {} : v])
     ) as unknown as MenuActionHandlers;
@@ -2164,35 +3319,34 @@ export default function App() {
     return (
       <UnitsContext.Provider value={{ unit: lengthUnit, dpi: engine.dpi }}>
         <div className="flex flex-col h-screen w-screen overflow-hidden bg-[color:var(--h-1e1e1e,#1e1e1e)] text-[color:var(--h-dddddd,#dddddd)] font-sans">
-          <TitleBar tabs={[]} activeTabId="" onSelectTab={handleSelectTab} onCloseTab={requestCloseTab} onNewTab={() => setIsNewDocModalOpen(true)} onCloseWindow={() => void requestExit()} />
-          <MenuBar handlers={idleHandlers} fileMenu={fileMenu} editMenu={editMenu} layersMenu={layersMenu} imageMenu={imageMenu} viewMenu={viewMenu} selectionMenu={selectionMenu} />
-          <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-4 select-none bg-[color:var(--h-252526,#252526)]">
-            <div className="text-[color:var(--h-888888,#888888)] text-sm">Brak otwartych dokumentów</div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setIsNewDocModalOpen(true)}
-                className="h-8 px-4 flex items-center gap-2 bg-[color:var(--h-282828,#282828)] border border-[color:var(--h-3e3e3e,#3e3e3e)] rounded text-xs text-[color:var(--h-cccccc,#cccccc)] hover:bg-[color:var(--h-383838,#383838)] hover:text-[color:var(--t-white,#fff)] cursor-pointer transition-colors"
-              >
-                <FilePlus size={14} /> Nowy dokument <span className="text-[color:var(--h-777777,#777777)]">Ctrl+N</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenFilePicker}
-                className="h-8 px-4 flex items-center gap-2 bg-[color:var(--h-282828,#282828)] border border-[color:var(--h-3e3e3e,#3e3e3e)] rounded text-xs text-[color:var(--h-cccccc,#cccccc)] hover:bg-[color:var(--h-383838,#383838)] hover:text-[color:var(--t-white,#fff)] cursor-pointer transition-colors"
-              >
-                <FolderOpen size={14} /> Otwórz <span className="text-[color:var(--h-777777,#777777)]">Ctrl+O</span>
-              </button>
-            </div>
-          </div>
+          <TitleBar tabs={titleBarTabs} activeTabId="" onSelectTab={handleSelectTab} onCloseTab={requestCloseTab} onNewTab={() => setIsNewDocModalOpen(true)} onCloseWindow={() => void requestExit()} />
+          <MenuBar handlers={idleHandlers} fileMenu={hFile} editMenu={hEdit} layersMenu={hLayers} imageMenu={hImage} viewMenu={hView} selectionMenu={hSel} />
+          <WelcomeScreen
+            favorites={favoriteList}
+            onCreateFavorite={handleCreateFromFavorite}
+            onRemoveFavorite={(f) => favorites.remove(f.id)}
+            recents={recentList}
+            onNew={() => setIsNewDocModalOpen(true)}
+            onOpen={handleOpenFilePicker}
+            onOpenRecent={(r) => void handleOpenRecent(r)}
+            onRemoveRecent={(r) => recents.remove(r.id)}
+            onClearRecent={() => recents.clear()}
+          />
           <NewDocumentModal
             isOpen={isNewDocModalOpen}
             onClose={() => setIsNewDocModalOpen(false)}
             onCreate={handleCreateNewDocument}
-            defaultTitle="obraz1.fig"
+            defaultTitle={`obraz${tabs.length + 1}.ryc`}
             defaultUnit={lengthUnit}
           />
-          {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} historyBytes={null} />}
+          {dragActive && <DropOverlay />}
+          {firstRunOpen && <FirstRunDialog onClose={finishFirstRun} />}
+          {uninstallDlg && <UninstallDialog onCancel={cancelUninstall} />}
+          {recoveryEntries && !launchPending && <RecoveryDialog entries={recoveryEntries} busy={recoveryBusy} onRestore={() => void restoreBackups()} onDiscard={() => void discardBackups()} />}
+          {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} historyBytes={null} commands={menuCommands} onUninstall={fileAssoc.supported() ? () => { setSettingsOpen(false); setUninstallDlg({ exit: false }); } : undefined} />}
+          {searchEl}
+          {missingRecent && <MissingFileDialog name={missingRecent.name} path={missingRecent.path} onAnswer={(a) => void answerMissing(a)} />}
+
           {unsavedDlg && (
             <UnsavedDialog
               names={unsavedDlg.names}
@@ -2213,7 +3367,8 @@ export default function App() {
     <UnitsContext.Provider value={{ unit: effectiveUnit, dpi: engine.dpi }}>
     <div className="flex flex-col h-screen w-screen overflow-hidden bg-[color:var(--h-1e1e1e,#1e1e1e)] text-[color:var(--h-dddddd,#dddddd)] font-sans">
       <TitleBar
-        tabs={tabs.map((t) => ({ id: t.id, title: smartTabTitle(t), accent: t.smart ? SMART_TAB_COLOR : undefined, hint: t.smart ? 'Obiekt inteligentny: po zamknięciu lub powrocie do głównej zakładki zawartość jest składana do bitmapy' : undefined, dirty: tabDirty(t) }))}
+        tabs={titleBarTabs}
+        onHome={goToWelcome}
         activeTabId={activeTabId}
         onSelectTab={handleSelectTab}
         onCloseTab={requestCloseTab}
@@ -2221,11 +3376,15 @@ export default function App() {
         onCloseWindow={() => void requestExit()}
       />
 
-      <MenuBar handlers={menuHandlers} fileMenu={fileMenu} editMenu={editMenu} layersMenu={layersMenu} imageMenu={imageMenu} viewMenu={viewMenu} selectionMenu={selectionMenu} />
+      <MenuBar handlers={menuHandlers} fileMenu={hFile} editMenu={hEdit} layersMenu={hLayers} imageMenu={hImage} viewMenu={hView} selectionMenu={hSel} />
 
+      <div style={{ display: uiHidden ? 'none' : 'contents' }}>
       <ToolOptionsBar
+        engine={engine}
         brushSettings={brushSettings}
         onChangeSettings={handleUpdateBrushSettings}
+        onOpenBrushSettings={() => setBrushDlgOpen(true)}
+        brushPresetLabel={brushPresetLabel}
         correctionBrushSettings={correctionBrushSettings}
         onChangeCorrectionBrushSettings={handleUpdateCorrectionBrushSettings}
         colorReplaceSettings={colorReplaceSettings}
@@ -2234,12 +3393,35 @@ export default function App() {
         onChangeStampSettings={handleUpdateStampSettings}
         deformSettings={deformSettings}
         onChangeDeformSettings={handleUpdateDeformSettings}
+        patchSettings={patchSettings}
+        onChangePatchSettings={handleUpdatePatchSettings}
         selectionSettings={selectionSettings}
         onChangeSelectionSettings={handleUpdateSelectionSettings}
         pipetteSettings={pipetteSettings}
         onChangePipetteSettings={handleUpdatePipetteSettings}
         gradientSettings={gradientSettings}
         onChangeGradientSettings={handleUpdateGradientSettings}
+        onOpenGradientDialog={() => setGradientDlgOpen(true)}
+        fillGradientOpts={fillGradOpts}
+        onChangeFillGradientOpts={(p) => {
+          setFillGradOpts((o) => ({ ...o, ...p }));
+          applyMultiFill({ ...fillGradient, ...p });
+        }}
+        fillTexOpts={fillTexOpts}
+        onChangeFillTexOpts={(p) => {
+          setFillTexOpts((o) => ({ ...o, ...p }));
+          const css = (c: SKColor) => `rgba(${c.r},${c.g},${c.b},${+(c.a / 255).toFixed(3)})`;
+          const o2 = { ...fillTexOpts, ...p };
+          applyMultiFill(undefined, { id: o2.id, scale: o2.scale, angle: o2.angle, fg: fillTexture.fg, bg: o2.bg ? o2.bgc ?? css(secondaryColor) : '' });
+        }}
+        multiObjects={multiSel ? multiSel.objects : null}
+        onMultiPatch={(p) => {
+          applyMulti(p, 'Zmiana ustawień obiektów', 'multi-opt');
+        }}
+        currentFillGradient={fillGradient}
+        currentFillTexture={fillTexture}
+        gradientLabel={gradientLabel}
+        secondaryColor={secondaryColor}
         vectorShapeSettings={vectorShapeSettings}
         onChangeVectorShapeSettings={handleUpdateVectorShapeSettings}
         smartSettings={smartSettings}
@@ -2250,7 +3432,9 @@ export default function App() {
         onChangeGuideAxis={setGuideAxis}
         guideCount={engine.guides.length}
         onClearGuides={() => {
+          const gb = engine.snapshotGuides();
           engine.clearGuides();
+          engine.recordGuides(gb);
           bumpEngineRevision();
         }}
         lineAndCurveSettings={lineAndCurveSettings}
@@ -2260,7 +3444,7 @@ export default function App() {
         onRequestTextFocus={() => setTextFocusTrigger((c) => c + 1)}
         primaryColor={primaryColor}
         onChangePrimaryColorAlpha={(a) => setPrimaryColor((prev) => ({ ...prev, a }))}
-        activeTool={activeTool === 'vector-select' ? (vectorEditKind ?? activeTool) : activeTool === 'pen' ? 'bezier' : activeTool}
+        activeTool={activeTool === 'vector-select' ? (multiSel ? activeTool : vectorEditKind ?? activeTool) : activeTool === 'pen' ? 'bezier' : activeTool}
         flipDisabled={engine.perspectiveActive}
         onFlipHorizontal={() => {
           if (engine.perspectiveActive) return;
@@ -2277,23 +3461,30 @@ export default function App() {
         penInfo={penInfo}
         onTogglePenClosed={() => setPenCloseToggleTrigger((c) => c + 1)}
       />
+      </div>
 
       <div className="flex flex-1 min-h-0 overflow-hidden relative">
         {toastMessage && (
-          <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-[#2d1b10] border border-amber-500/80 text-amber-200 px-4 py-2 rounded-md shadow-2xl text-xs font-semibold flex items-center gap-2 z-50 backdrop-blur-md pointer-events-none animate-bounce">
-            <Lock size={15} className="text-amber-400 shrink-0" />
+          <div
+            style={{ opacity: toastFading ? 0 : 1, transition: `opacity ${TOAST_FADE_MS}ms ease-out` }}
+            className="absolute top-3 left-1/2 -translate-x-1/2 bg-[color:var(--h-2b2b2b,#2b2b2b)] border border-[color:var(--h-444444,#444444)] text-[color:var(--h-dddddd,#dddddd)] px-3 py-1.5 rounded shadow-lg text-[11px] flex items-center gap-1.5 z-50 pointer-events-none max-w-[520px]"
+          >
+            <Lock size={12} className="text-[color:var(--h-999999,#999999)] shrink-0" />
             <span>{toastMessage}</span>
           </div>
         )}
 
+        <div style={{ display: uiHidden ? 'none' : 'contents' }}>
         <Toolbox
           vectorMode={activeIsVector}
           activeTool={activeTool}
           onSelectTool={setActiveTool}
           activeShapeType={vectorShapeSettings.shapeKind}
         />
+        </div>
 
         <CanvasViewport
+          bucketTexture={fillTexOpts.bucket ? fillTexture : null}
           engine={engine}
           engineRevision={engineRevision}
           brushSettings={brushSettings}
@@ -2303,12 +3494,13 @@ export default function App() {
           stampBasePoint={stampBasePoint}
           onSetStampBasePoint={setStampBasePoint}
           deformSettings={deformSettings}
+          patchSettings={patchSettings}
           selectionSettings={selectionSettings}
           onChangeSelectionSettings={handleUpdateSelectionSettings}
           pipetteSettings={pipetteSettings}
           gradientSettings={gradientSettings}
           vectorShapeSettings={vectorShapeSettings}
-          onChangeVectorShapeSettings={handleUpdateVectorShapeSettings}
+          onChangeVectorShapeSettings={handleObjectVectorShapeSettings}
           smartSettings={smartSettings}
           onChangeSmartSettings={handleUpdateSmartSettings}
           guideAxis={guideAxis}
@@ -2319,7 +3511,7 @@ export default function App() {
           rulerUnit={effectiveUnit}
           onOpenSmartObject={handleOpenSmartObject}
           lineAndCurveSettings={lineAndCurveSettings}
-          onChangeLineAndCurveSettings={handleUpdateLineAndCurveSettings}
+          onChangeLineAndCurveSettings={handleObjectLineAndCurveSettings}
           textSettings={textSettings}
           textFormatRequest={textFormatRequest}
           onSyncTextSettings={handleSyncTextSettings}
@@ -2330,6 +3522,9 @@ export default function App() {
           activeShapeType={vectorShapeSettings.shapeKind}
           zoom={zoom}
           panOffset={panOffset}
+          viewAngle={viewAngle}
+          viewFlip={viewFlip}
+          onUpdateViewAngle={setViewAngle}
           onUpdateZoom={setZoom}
           onUpdatePan={setPanOffset}
           onContainerSize={setViewSize}
@@ -2351,12 +3546,14 @@ export default function App() {
           onVectorEditKind={setVectorEditKind}
           onPropertiesChange={handlePropertiesChange}
               onVectorSelectionChange={bumpEngineRevision}
+          onObjectMenu={openObjectMenu}
           vectorEditRequest={vectorEditRequest}
           vectorPasteRequest={vectorPasteRequest}
           onShowToast={showToast}
         />
 
-        <div className="w-[224px] bg-[color:var(--h-1e1e1e,#1e1e1e)] border-l border-[color:var(--h-2c2c2d,#2c2c2d)] p-2 flex flex-col gap-3 overflow-y-auto z-10 select-none flex-shrink-0">
+        <div ref={rightColRef} style={uiHidden ? { display: 'none' } : undefined} className="w-[224px] bg-[color:var(--h-1e1e1e,#1e1e1e)] border-l border-[color:var(--h-2c2c2d,#2c2c2d)] p-2 flex flex-col overflow-hidden z-10 select-none flex-shrink-0">
+          <div className="shrink-0 overflow-hidden" style={{ height: rightTopH }} data-testid="right-top">
           <ColorPanel
             primaryColor={primaryColor}
             secondaryColor={secondaryColor}
@@ -2372,13 +3569,28 @@ export default function App() {
                 engine={engine}
                 zoom={zoom}
                 panOffset={panOffset}
-                viewSize={viewSize}
+                viewSize={stageSize(viewSize.width, viewSize.height, viewAngle)}
                 onChangeZoom={setZoom}
                 onChangePan={setPanOffset}
               />
             }
           />
-
+          </div>
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            data-testid="right-splitter"
+            title="Przeciągnij, aby zmienić wysokość górnego panelu (dwuklik: domyślna)"
+            onPointerDown={startRightSplit}
+            onDoubleClick={() => {
+              setRightTopH(RIGHT_TOP_DEFAULT);
+              persist.set(RIGHT_TOP_KEY, String(RIGHT_TOP_DEFAULT));
+            }}
+            className="shrink-0 h-2 my-0.5 cursor-row-resize flex items-center group"
+          >
+            <div className="w-full h-px bg-[color:var(--h-333333,#333333)] group-hover:bg-[color:var(--h-007acc,#007acc)] group-hover:h-0.5 transition-colors" />
+          </div>
+          <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
           <LayersPanel
             tab={bottomTab}
             onChangeTab={(t) => {
@@ -2461,6 +3673,9 @@ export default function App() {
             }}
             onOpenCorrection={(idx, type, onlyActive) => startCorrectionEdit(idx, { type, onlyActive })}
             onEditCorrection={(idx, id) => startCorrectionEdit(idx, { id })}
+            onRepeatEffect={repeatEffect}
+            lastFilterName={lastEffects.filter ? correctionName(lastEffects.filter.type) : null}
+            lastCorrectionName={lastEffects.correction ? correctionName(lastEffects.correction.type) : null}
             onToggleCorrection={(idx, id) => {
               if (!engine.toggleCorrection(idx, id)) showToast('Nie można zmienić korekcji: warstwa jest zablokowana');
               bumpEngineRevision();
@@ -2589,6 +3804,7 @@ export default function App() {
               }
             }}
           />
+          </div>
         </div>
       </div>
 
@@ -2640,13 +3856,45 @@ export default function App() {
         />
       )}
 
-      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} historyBytes={activeTab ? engine.getHistoryBytes() : null} />}
+      {dragActive && <DropOverlay />}
+      {dropImages && <DropImagesDialog names={dropImages.map((d) => d.file.name)} activeLayerName={engine.getActiveLayer()?.name ?? ''} onAnswer={(a) => void answerDropImages(a)} />}
+      {firstRunOpen && <FirstRunDialog onClose={finishFirstRun} />}
+      {uninstallDlg && <UninstallDialog onCancel={cancelUninstall} />}
+      {recoveryEntries && !launchPending && <RecoveryDialog entries={recoveryEntries} busy={recoveryBusy} onRestore={() => void restoreBackups()} onDiscard={() => void discardBackups()} />}
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} historyBytes={activeTab ? engine.getHistoryBytes() : null} commands={menuCommands} onUninstall={fileAssoc.supported() ? () => { setSettingsOpen(false); setUninstallDlg({ exit: false }); } : undefined} />}
+      {brushDlgOpen && <BrushDialog settings={brushSettings} onChange={handleUpdateBrushSettings} presetId={brushPresetId} onPresetId={setBrushPresetId} onClose={() => setBrushDlgOpen(false)} />}
+      {objMenu && <ObjectMenu x={objMenu.x} y={objMenu.y} caps={objMenu.caps} onAction={handleObjectAction} onClose={() => setObjMenu(null)} />}
+      {arrayDlg && (
+        <ArrayDialog
+          initialMode={arrayDlg}
+          objectCount={engine.vec.getSelection()?.ids.length ?? 1}
+          onApply={applyArray}
+          onClose={() => setArrayDlg(null)}
+        />
+      )}
+      {offsetDlg && <OffsetDialog dpi={engine.dpi} defaultUnit={effectiveUnit} allClosed={offsetDlg.allClosed} allOpen={offsetDlg.allOpen} onApply={applyOffset} onCancel={() => setOffsetDlg(null)} />}
+      {gradientDlgOpen && (
+        <GradientDialog
+          stops={gradientSettings.stops}
+          presetId={gradientPresetId}
+          primary={primaryColor}
+          secondary={secondaryColor}
+          onStops={(stops) => {
+            setGradientSettings((prev) => ({ ...prev, stops }));
+            applyMultiFill({ ...fillGradient, stops: stops ? stops.map((x) => ({ ...x })) : fillGradient.stops });
+          }}
+          onPresetId={setGradientPresetId}
+          onClose={() => setGradientDlgOpen(false)}
+        />
+      )}
+      {searchEl}
+      {missingRecent && <MissingFileDialog name={missingRecent.name} path={missingRecent.path} onAnswer={(a) => void answerMissing(a)} />}
       {exportOpen && activeTab && <ExportDialog engine={engine} baseName={activeTab.title} onClose={() => setExportOpen(false)} onExport={handleExportFile} />}
       {printOpen && activeTab && <PrintDialog engine={engine} docName={activeTab.title} onClose={() => setPrintOpen(false)} />}
       {propsOpen && activeTab && (
         <DocPropsDialog
           engine={engine}
-          file={{ name: activeTab.smart ? `${activeTab.title} (obiekt inteligentny)` : activeTab.file?.name ?? `${activeTab.title}.fig`, location: activeTab.smart ? 'Część dokumentu nadrzędnego' : activeTab.file ? activeTab.file.path ?? activeTab.file.name : null, fileSize: activeTab.fileSize ?? null, savedAt: activeTab.savedAt ?? null, dirty: tabDirty(activeTab) }}
+          file={{ name: activeTab.smart ? `${activeTab.title} (obiekt inteligentny)` : activeTab.file?.name ?? `${activeTab.title}.ryc`, location: activeTab.smart ? 'Część dokumentu nadrzędnego' : activeTab.file ? activeTab.file.path ?? activeTab.file.name : null, fileSize: activeTab.fileSize ?? null, savedAt: activeTab.savedAt ?? null, dirty: tabDirty(activeTab) }}
           onClose={() => setPropsOpen(false)}
           onChangeDpi={(dpi) => {
             const r = engine.resizeImage(engine.width, engine.height, 'bicubic', dpi);
@@ -2678,6 +3926,37 @@ export default function App() {
             setSelOffsetDlg(false);
             if (!res.ok) showToast(res.reason ?? 'Nie udało się zmienić zaznaczenia');
             else if (!engine.selectionManager.hasActiveSelection) showToast('Zaznaczenie zniknęło po zmniejszeniu');
+            bumpEngineRevision();
+          }}
+        />
+      )}
+
+      {selSmoothDlg && (
+        <SelectionSmoothDialog
+          dpi={engine.dpi}
+          defaultUnit={effectiveUnit}
+          maxPx={Math.max(engine.width, engine.height)}
+          onCancel={() => setSelSmoothDlg(false)}
+          onApply={(r) => {
+            const res = engine.smoothSelection(r);
+            setSelSmoothDlg(false);
+            if (!res.ok) showToast(res.reason ?? 'Nie udało się wygładzić zaznaczenia');
+            else if (!engine.selectionManager.hasActiveSelection) showToast('Zaznaczenie zniknęło po wygładzeniu');
+            bumpEngineRevision();
+          }}
+        />
+      )}
+
+      {selBorderDlg && (
+        <SelectionBorderDialog
+          dpi={engine.dpi}
+          defaultUnit={effectiveUnit}
+          maxPx={Math.max(engine.width, engine.height)}
+          onCancel={() => setSelBorderDlg(false)}
+          onApply={(r) => {
+            const res = engine.borderSelection(r.width, r.feather);
+            setSelBorderDlg(false);
+            if (!res.ok) showToast(res.reason ?? 'Nie udało się utworzyć obramowania');
             bumpEngineRevision();
           }}
         />
@@ -2724,11 +4003,22 @@ export default function App() {
       })()}
 
       <StatusBar
-        statusText=""
+        statusText={(() => {
+          const h = toolHint(activeTool);
+          return h ? `${h.title}: ${h.text}` : '';
+        })()}
         docWidth={engine.width}
         docHeight={engine.height}
         zoom={zoom}
-        onZoomChange={setZoom}
+        onZoomIn={viewZoomIn}
+        onZoomOut={viewZoomOut}
+        onActualSize={viewActualSize}
+        onFitWindow={viewFitWindow}
+        viewAngle={viewAngle}
+        viewFlip={viewFlip}
+        onViewAngle={setViewAngle}
+        onViewFlip={toggleViewFlip}
+        onViewReset={resetViewRotation}
         unit={effectiveUnit}
         onUnitChange={setLengthUnit}
         unitsLocked={!!activeTab?.smart}
@@ -2741,6 +4031,8 @@ export default function App() {
         onToggleRulers={() => setRulersVisible((v) => !v)}
         gridVisible={gridVisible}
         onToggleGrid={() => setGridVisible((v) => !v)}
+        effectsVisible={effectsVisible}
+        onToggleEffects={() => setEffectsVisible((v) => !v)}
       />
 
       {correctionDlg && correctionDlg.engine === engine && (
@@ -2782,7 +4074,7 @@ export default function App() {
         isOpen={isNewDocModalOpen}
         onClose={() => setIsNewDocModalOpen(false)}
         onCreate={handleCreateNewDocument}
-        defaultTitle={`obraz${tabs.length + 1}.fig`}
+        defaultTitle={`obraz${tabs.length + 1}.ryc`}
         defaultUnit={lengthUnit}
       />
     </div>

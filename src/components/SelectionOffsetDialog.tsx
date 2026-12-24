@@ -3,12 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { dialogOwnsKey } from '../core/dialogStack.ts';
-import React, { useEffect, useRef, useState } from 'react';
+import { useFormDialogKeys } from '../core/dialogStack.ts';
+import React, { useRef, useState } from 'react';
 import { Expand } from 'lucide-react';
 import { DialogWindow } from './DialogWindow.tsx';
 import { LengthField, UnitLabel, UnitsContext } from './Units.tsx';
-import { LENGTH_UNITS, LengthUnit, UNIT_LABEL } from '../core/Units.ts';
+import type { LengthUnit } from '../core/Units.ts';
 
 export interface SelectionOffsetResult {
   /** px: dodatnie rozszerza, ujemne zmniejsza */
@@ -28,7 +28,8 @@ interface Props {
 
 /** Okno „Zaznacz > Rozszerz/zmniejsz”: przesuwa krawędź zaznaczenia o podaną długość, z opcjonalnym wtopieniem. */
 export const SelectionOffsetDialog: React.FC<Props> = ({ dpi, defaultUnit, maxPx, onApply, onCancel }) => {
-  const [unit, setUnit] = useState<LengthUnit>(defaultUnit);
+  // jednostka jest ta z paska statusu (jak w pozostałych oknach), bez własnego przełącznika
+  const unit: LengthUnit = defaultUnit;
   const [grow, setGrow] = useState(true);
   const [amount, setAmount] = useState(4);
   const [feather, setFeather] = useState(0);
@@ -40,31 +41,10 @@ export const SelectionOffsetDialog: React.FC<Props> = ({ dpi, defaultUnit, maxPx
     if (c.canOk) c.onApply({ delta: c.grow ? c.amount : -c.amount, feather: c.feather });
   };
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!dialogOwnsKey(e, 'selection-offset-dialog')) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        latest.current.onCancel();
-      } else if (e.key === 'Enter') {
-        const t = e.target as HTMLElement | null;
-        if (t instanceof HTMLButtonElement || t instanceof HTMLSelectElement) return;
-        if (t instanceof HTMLInputElement) setTimeout(submit, 0);
-        else {
-          e.preventDefault();
-          e.stopPropagation();
-          submit();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, []);
+  useFormDialogKeys('selection-offset-dialog', () => latest.current.onCancel(), submit, true);
 
   const seg = (on: boolean) =>
     `px-3 py-1 text-[11px] cursor-pointer ${on ? 'bg-[color:var(--h-007acc,#007acc)] text-white' : 'bg-[color:var(--h-2d2d2d,#2d2d2d)] text-[color:var(--h-cccccc,#cccccc)] hover:bg-[color:var(--h-3a3a3a,#3a3a3a)]'}`;
-  const unitSeg = (on: boolean) => `px-2 py-px text-[10.5px] cursor-pointer ${on ? 'bg-[color:var(--h-333333,#333333)] text-[color:var(--t-white,#fff)] font-semibold' : 'text-[color:var(--h-a0a0a0,#a0a0a0)] hover:text-[color:var(--t-white,#fff)] hover:bg-[color:var(--h-333333,#333333)]/50'}`;
 
   return (
     <UnitsContext.Provider value={{ unit, dpi }}>
@@ -82,7 +62,7 @@ export const SelectionOffsetDialog: React.FC<Props> = ({ dpi, defaultUnit, maxPx
         }
       >
         <div className="p-4 space-y-3">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-start">
             <div className="flex rounded overflow-hidden border border-[color:var(--h-444444,#444444)]">
               <button type="button" data-testid="selo-grow" className={seg(grow)} onClick={() => setGrow(true)}>
                 Rozszerz
@@ -90,13 +70,6 @@ export const SelectionOffsetDialog: React.FC<Props> = ({ dpi, defaultUnit, maxPx
               <button type="button" data-testid="selo-shrink" className={seg(!grow)} onClick={() => setGrow(false)}>
                 Zmniejsz
               </button>
-            </div>
-            <div className="flex rounded overflow-hidden border border-[color:var(--h-444444,#444444)]">
-              {LENGTH_UNITS.map((u) => (
-                <button key={u} type="button" data-testid={`selo-unit-${u}`} className={unitSeg(unit === u)} onClick={() => setUnit(u)}>
-                  {UNIT_LABEL[u]}
-                </button>
-              ))}
             </div>
           </div>
 

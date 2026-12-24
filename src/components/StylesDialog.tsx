@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Select } from './Select.tsx';
 import { persist } from '../core/Persist.ts';
 import { dialogOwnsKey } from '../core/dialogStack.ts';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { DialogWindow } from './DialogWindow.tsx';
-import { Eye, EyeOff, Trash2, X } from 'lucide-react';
+import { Eye, EyeOff, Trash2 } from 'lucide-react';
 import {
   BUILTIN_PRESETS,
   GradStop,
@@ -23,6 +24,7 @@ import {
   reviveStyles,
 } from '../core/Styles.ts';
 import { CheckRow } from './CorrectionDialog.tsx';
+import { TexturePicker } from './TexturePicker.tsx';
 import { ColorSwatchButton, isColorPopoverOpen } from './ColorPicker.tsx';
 import { ScrubField } from './ScrubField.tsx';
 
@@ -79,7 +81,7 @@ const SelectRow: React.FC<{
 }> = ({ label, value, options, onChange, inline }) => (
   <div className={inline ? 'mb-1.5 flex items-center gap-1.5' : 'mb-1.5 min-w-0'}>
     <label className={inline ? 'w-[108px] shrink-0 text-[10.5px] text-[color:var(--h-bbbbbb,#bbbbbb)]' : 'block text-[10.5px] text-[color:var(--h-bbbbbb,#bbbbbb)] mb-0.5'}>{label}</label>
-    <select
+    <Select
       value={value}
       onChange={(e) => onChange(e.target.value)}
       className={`${inline ? 'flex-1' : 'w-full'} min-w-0 h-6 bg-[color:var(--h-222222,#222222)] border border-[color:var(--h-444444,#444444)] rounded px-1.5 text-[10.5px] text-[color:var(--t-white,#fff)] focus:outline-none focus:border-[color:var(--h-007acc,#007acc)] cursor-pointer`}
@@ -89,7 +91,7 @@ const SelectRow: React.FC<{
           {o.label}
         </option>
       ))}
-    </select>
+    </Select>
   </div>
 );
 
@@ -139,7 +141,7 @@ const SubTitle: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 // Edytor gradientu
 // --------------------------------------------------------------------------------------------------------------
 
-const GradientEditor: React.FC<{ stops: GradStop[]; onChange: (s: GradStop[]) => void }> = ({ stops, onChange }) => {
+export const GradientEditor: React.FC<{ stops: GradStop[]; onChange: (s: GradStop[]) => void; hideAlpha?: boolean }> = ({ stops, onChange, hideAlpha }) => {
   const [sel, setSel] = useState(0);
   const barRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<number | null>(null);
@@ -223,7 +225,7 @@ const GradientEditor: React.FC<{ stops: GradStop[]; onChange: (s: GradStop[]) =>
       </div>
       <div className="mt-1.5">
         <SliderRow label="Położenie punktu" value={cur.pos} min={0} max={100} step={1} unit="%" onChange={(v) => onChange(stops.map((x, k) => (k === idx ? { ...x, pos: v } : x)))} />
-        <SliderRow label="Krycie punktu" value={cur.alpha} min={0} max={100} step={1} unit="%" onChange={(v) => onChange(stops.map((x, k) => (k === idx ? { ...x, alpha: v } : x)))} />
+        {!hideAlpha && <SliderRow label="Krycie punktu" value={cur.alpha} min={0} max={100} step={1} unit="%" onChange={(v) => onChange(stops.map((x, k) => (k === idx ? { ...x, alpha: v } : x)))} />}
       </div>
     </div>
   );
@@ -441,6 +443,39 @@ const StyleEditor: React.FC<{ kind: StyleKind; styles: LayerStyles; set: (fn: (s
             <ColorRow stacked label="Kolor" value={x.color} onChange={(v) => u({ color: v })} />
           </Pair>
           <SliderRow label="Krycie" value={x.opacity} min={0} max={100} step={1} unit="%" defaultValue={100} onChange={(v) => u({ opacity: v })} />
+        </div>
+      );
+    }
+    case 'patternOverlay': {
+      const x = styles.patternOverlay;
+      const u = upd('patternOverlay');
+      const own = x.id.startsWith('u:');
+      return (
+        <div>
+          <BlendRow value={x.blend} onChange={(v) => u({ blend: v })} />
+          <SliderRow label="Krycie" value={x.opacity} min={0} max={100} step={1} unit="%" defaultValue={100} onChange={(v) => u({ opacity: v })} />
+          <div className="mb-1.5 flex items-center gap-1.5">
+            <label className="w-[108px] shrink-0 text-[10.5px] text-[color:var(--h-bbbbbb,#bbbbbb)]">Tekstura</label>
+            <TexturePicker id={x.id} onPick={(id) => u({ id })} testId="style-texture-picker" />
+          </div>
+          {!own && (
+            <>
+              <ColorRow label="Kolor wzoru" value={x.fg} onChange={(v) => u({ fg: v })} />
+              <CheckRow label="Tło wzoru" checked={x.bg !== ''} onChange={(v) => u({ bg: v ? '#ffffff' : '' })} />
+              {x.bg !== '' && <ColorRow label="Kolor tła" value={x.bg} onChange={(v) => u({ bg: v })} />}
+            </>
+          )}
+          <SliderRow label="Skala" value={x.scale} min={10} max={800} step={1} unit="%" defaultValue={100} onChange={(v) => u({ scale: v })} />
+          <SliderRow label="Kąt" value={x.angle} min={-180} max={180} step={1} unit="°" defaultValue={0} onChange={(v) => u({ angle: v })} />
+          <SelectRow
+            label="Wyrównaj do"
+            value={x.align}
+            options={[
+              { value: 'layer', label: 'Warstwy' },
+              { value: 'document', label: 'Dokumentu' },
+            ]}
+            onChange={(v) => u({ align: v as typeof x.align })}
+          />
         </div>
       );
     }

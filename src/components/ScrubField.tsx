@@ -8,6 +8,8 @@ import { PointerLockDelta } from '../core/pointerLockDelta.ts';
 
 export interface ScrubFieldProps {
   value: number;
+  /** różne wartości w zaznaczonych obiektach: pole puste (wpisanie lub przeciągnięcie ustawia wartość dla wszystkich) */
+  mixed?: boolean;
   /** Zakres wartości przyjmowanych przy wpisywaniu (i przy przeciąganiu, o ile nie podano `trackMax`). */
   min: number;
   max: number;
@@ -59,6 +61,7 @@ const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v
  */
 export const ScrubField: React.FC<ScrubFieldProps> = ({
   value,
+  mixed,
   min,
   max,
   trackMax,
@@ -88,7 +91,7 @@ export const ScrubField: React.FC<ScrubFieldProps> = ({
   const span = Math.max(1e-9, hi - min);
   const decimals = step >= 1 ? 0 : Math.min(4, Math.max(0, Math.ceil(-Math.log10(step))));
   const fmt = (v: number) => (format ? format(v) : v.toFixed(decimals));
-  const shown = fmt(value) + suffix;
+  const shown = mixed ? '' : fmt(value) + suffix;
 
   const boxRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -108,7 +111,7 @@ export const ScrubField: React.FC<ScrubFieldProps> = ({
     const snapped = Math.round(raw / step) * step;
     return clamp(Number(snapped.toFixed(6)), min, hi);
   };
-  const fill = toT(value);
+  const fill = mixed ? 0 : toT(value);
 
   const drag = useRef<{ startX: number; startT: number; onField: boolean; moved: boolean; begun: boolean; fine: boolean; startV: number; dx: number; baseDx: number; pl: PointerLockDelta } | null>(null);
 
@@ -127,7 +130,7 @@ export const ScrubField: React.FC<ScrubFieldProps> = ({
   };
 
   const startEdit = () => {
-    setText(fmt(value));
+    setText(mixed ? '' : fmt(value));
     setEditing(true);
   };
   useEffect(() => {
@@ -229,7 +232,8 @@ export const ScrubField: React.FC<ScrubFieldProps> = ({
   const commitText = (t: string) => {
     const v = parse ? parse(t) : parseFloat(t.replace(',', '.'));
     if (v === null || v === undefined || isNaN(v)) return;
-    const c = clamp(step >= 1 ? Math.round(v / step) * step : Number(v.toFixed(decimals)), min, max);
+    // wpisana liczba z własnym odczytem (jednostki długości) nie jest zaokrąglana do kroku przeciągania
+    const c = clamp(parse ? v : step >= 1 ? Math.round(v / step) * step : Number(v.toFixed(decimals)), min, max);
     if (!editBegun.current && c !== latest.current.value) {
       editBegun.current = true;
       onScrubStart?.();
@@ -321,7 +325,11 @@ export const ScrubField: React.FC<ScrubFieldProps> = ({
         type="text"
         inputMode="decimal"
         readOnly={!editing}
-        tabIndex={editing ? 0 : -1}
+        // pole jest przystankiem Tab także poza edycją: Tab z sąsiedniego pola (lub przycisku) wchodzi do jego edycji
+        tabIndex={disabled ? -1 : 0}
+        onFocus={() => {
+          if (!editing && !disabled) startEdit();
+        }}
         disabled={disabled}
         value={editing ? text : shown}
         onChange={(e) => {

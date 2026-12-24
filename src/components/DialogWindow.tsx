@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { dialogStack, useDialogLayer } from '../core/dialogStack.ts';
 import { X } from 'lucide-react';
 

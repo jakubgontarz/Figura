@@ -8,9 +8,18 @@
  * oraz prowadzi sesje edycji obiektów wektorowych (linia, krzywa, kształt, tekst, obiekt inteligentny).
  */
 
+import { shapeRing } from '../core/ShapeRing.ts';
+import { normAngle, isIdentityRot, stageSize, screenToStageVec, stageToScreenVec, type ViewRot } from '../core/ViewXform.ts';
+import { aiOptions } from '../core/AiSelect/options.ts';
+import { sampleStroke } from '../core/AiSelect/AiSelectSession.ts';
+import { drawAiOverlay, type AiDrag } from './aiOverlay.ts';
+import { AiSelectWelcome } from './AiSelectOptions.tsx';
+import { snapCandidates, canvasSnapPoints, objectSnapPoints, frameSnapPoints, lineSnapPoints, pathSnapPoints, SnapIndex, type SnapPoint, type SnapPointKind } from '../core/SnapGeometry.ts';
 import { Quad, pointInQuad, drawPerspectivePreview } from '../core/Perspective.ts';
+import { MagneticField, indexAtLength } from '../core/MagneticLasso.ts';
 import React, { useRef, useEffect, useState, useCallback, useMemo } from 'react';
 import { GraphicEngine, drawSolidFragment } from '../core/GraphicEngine.ts';
+import type { TextureFill } from '../core/Textures.ts';
 import { renderGradientPreview } from '../core/GradientRenderer.ts';
 import {
   ViewportTileRenderer,
@@ -20,6 +29,9 @@ import {
   boundsForShape,
 } from '../core/ViewportTileRenderer.ts';
 import { renderAlphaOverlay } from '../core/Channels.ts';
+import type { BrushSample } from '../core/BrushEngine.ts';
+import { tipOutlinePath } from '../core/BrushTip.ts';
+import { applyPatch, patchStrokeBounds, type PatchRun, type PatchStroke } from '../core/PatchTool.ts';
 import {
   BrushSettings,
   ColorReplaceSettings,
@@ -27,6 +39,7 @@ import {
   CorrectionSubAction,
   DeformSettings,
   DeformSubAction,
+  PatchSettings,
   GradientSettings,
   LineAndCurveSettings,
   PipetteSettings,
@@ -42,13 +55,17 @@ import {
   TextToolSettings,
   ToolType,
   VectorShapeSettings,
+  Guide,
 } from '../core/types.ts';
 import { useUnits } from './Units.tsx';
 import { RulerBar, RULER_SIZE } from './Rulers.tsx';
-import { settings } from '../core/Settings.ts';
-import { useSettings } from './useSettings.ts';
+import { settings, useSettings } from '../core/Settings.ts';
+import { useSymmetry } from '../core/Symmetry.ts';
 import type { LengthUnit } from '../core/Units.ts';
 import { UNIT_LABEL, fmtUnit } from '../core/Units.ts';
+import { createPortal } from 'react-dom';
+import { CornerDialog } from './CornerDialog.tsx';
+import { canRoundNode, roundNode, type CornerKind } from '../core/PathEdit.ts';
 import { drawSmartBitmap, getSmartBitmap, smartBitmapId } from '../core/SmartObjects.ts';
 import { TransformSelectionState } from '../core/SelectionManager.ts';
 import {
@@ -72,7 +89,6 @@ import {
   renderVectorPath,
   renderVectorLine,
   renderVectorShape,
-  shapeSnapPoints,
 } from '../core/VectorRenderer.ts';
 import {
   PEN_MODES,
@@ -92,14 +108,18 @@ import {
   penCurveBounds,
   penModeAvailable,
   penNodeMode,
+  penSegments,
   penShapeKey,
   removeNode,
   setNodeMode,
   setSmoothFromDrag,
 } from '../core/PenPath.ts';
+import { setNodeCommandProvider } from '../core/ContextCommands.ts';
+import type { MenuCommand } from '../core/ToolKeys.ts';
+import { TextPathData, cloneTextPath, pathCaret, pathIndexAt, pathSelectionQuads, pathTextExtent } from '../core/TextOnPath.ts';
 import type { PropsDescriptor, PropsApi } from './PropertiesPanel.tsx';
 import { fitFreehand } from '../core/CurveFit.ts';
-import { VectorObject, newVectorId, vectorRichText } from '../core/VectorObjects.ts';
+import { VectorObject, VecText, newVectorId, vectorRichText, vectorObjectTightBounds, drawVectorObject, scaleVectorObject, hitTestVectorObject } from '../core/VectorObjects.ts';
 import type { Layer } from '../core/Layer.ts';
 import { DiskImageRef, diskImageVersion, drawDiskBitmap } from '../core/DiskImages.ts';
 import {
@@ -108,7 +128,6 @@ import {
   paramLabel,
   alphaToPct,
   axesFor,
-  clampPct,
   formatParam,
   isBrushAdjustTool,
   pctFromDrag,
@@ -120,6 +139,20 @@ import {
 } from '../core/brushAdjust.ts';
 import { PointerLockDelta } from '../core/pointerLockDelta.ts';
 
+/** Rodzaj znacznika przyciągnięcia: kwadrat = narożnik, trójkąt = środek boku, krzyżyk = środek obiektu, kółko = bok obiektu / prowadnica. */
+type SnapMarkKind = SnapPointKind | 'edge' | 'guide';
+const SNAP_RANK: Record<SnapMarkKind, number> = { corner: 0, mid: 1, center: 2, edge: 3, guide: 4 };
+
+/** Suma dwóch prostokątów zmian (null = brak): jedno odświeżenie widoku zamiast jednego na każdą próbkę wskaźnika. */
+function unionDirty(a: SKRectI | null, b: SKRectI): SKRectI {
+  if (!a) return { ...b };
+  const left = Math.min(a.left, b.left);
+  const top = Math.min(a.top, b.top);
+  const right = Math.max(a.right, b.right);
+  const bottom = Math.max(a.bottom, b.bottom);
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
 /** Właściwości widoku płótna: silnik, ustawienia narzędzi oraz wywołania zwrotne do reszty aplikacji. */
 const WORKSPACE_COLOR = { dark: '#3c3c3c', gray: '#6f6f6f', light: '#b4b4b4', black: '#111111' } as const;
 const CHECKER_COLORS = { light: ['#ffffff', '#e4e4e4'], medium: ['#ffffff', '#c4c4c4'], dark: ['#7a7a7a', '#5c5c5c'] } as const;
@@ -127,11 +160,14 @@ const GRID_STRENGTH = { low: 0.55, normal: 1, high: 1.8 } as const;
 const ANTS_SPEED = { slow: 0.4, normal: 1, fast: 2 } as const;
 
 interface CanvasViewportProps {
+  /** Wypełnienie wiadra teksturą zamiast kolorem (null = kolor) */
+  bucketTexture?: TextureFill | null;
   engine: GraphicEngine;
   engineRevision: number;
   brushSettings: BrushSettings;
   correctionBrushSettings?: CorrectionBrushSettings;
   deformSettings?: DeformSettings;
+  patchSettings?: PatchSettings;
   colorReplaceSettings?: ColorReplaceSettings;
   stampSettings?: StampSettings;
   stampBasePoint?: { x: number; y: number } | null;
@@ -168,6 +204,11 @@ interface CanvasViewportProps {
   activeShapeType: ShapeKind;
   zoom: number;
   panOffset: { x: number; y: number };
+  /** Obrót widoku w stopniach (zgodnie z ruchem wskazówek zegara) i odbicie poziome widoku */
+  viewAngle?: number;
+  viewFlip?: boolean;
+  /** Zmiana obrotu widoku (Shift+Spacja+przeciąganie) */
+  onUpdateViewAngle?: (angle: number) => void;
   onUpdateZoom: (zoom: number) => void;
   onUpdatePan: (offset: { x: number; y: number }) => void;
   onPipettePick: (color: SKColor, isSecondary?: boolean) => void;
@@ -181,6 +222,8 @@ interface CanvasViewportProps {
   onVectorEditKind?: (kind: 'line' | 'bezier' | 'shapes' | 'text' | 'smart-object' | null) => void;
   /** Wywoływane po zmianie zaznaczenia obiektów warstwy wektorowej (odświeża panel warstw). */
   onVectorSelectionChange?: () => void;
+  /** Krótkie kliknięcie (bez przeciągania) już zaznaczonego obiektu lub zaznaczenia: menu obiektów w tym miejscu ekranu */
+  onObjectMenu?: (clientX: number, clientY: number) => void;
   /** Żądanie z panelu warstw: otwórz obiekt wektorowy do edycji. */
   vectorEditRequest?: { n: number; layerIndex: number; id: string } | null;
   /** Wklejony obiekt: otwierany jako świeżo narysowany (sesja na płótnie, bez zatwierdzania). */
@@ -282,6 +325,10 @@ interface PenDrag {
   frameAngle?: number;
   index: number;
   startPt: SKPoint;
+  /** Punkt startu bez przyciągania kursora (przy przenoszeniu całej krzywej przyciągają się jej punkty) */
+  rawStart?: SKPoint;
+  /** Otwory krzywej w chwili chwycenia ramki (przekształcane razem z węzłami) */
+  initHoles?: PenNode[][];
   startScreen: { x: number; y: number };
   moved: boolean;
   initNodes: PenNode[];
@@ -408,6 +455,7 @@ function transparencyStyle(c: ReturnType<typeof useSettings>, left: number, top:
 }
 
 export const CanvasViewport: React.FC<CanvasViewportProps> = ({
+  bucketTexture = null,
   engine,
   engineRevision,
   brushSettings,
@@ -427,6 +475,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     spacing: 15,
     invertAction: false,
   },
+  patchSettings = { size: 30, hardness: 50, grow: 3, quality: 'normal' },
   colorReplaceSettings = {
     size: 20,
     hardness: 90,
@@ -473,6 +522,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   activeTool: activeToolProp,
   zoom,
   panOffset,
+  viewAngle = 0,
+  viewFlip = false,
+  onUpdateViewAngle,
   onUpdateZoom,
   onUpdatePan,
   onPipettePick,
@@ -484,6 +536,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   onPenInfoChange,
   onVectorEditKind,
   onVectorSelectionChange,
+  onObjectMenu,
   vectorEditRequest,
   vectorPasteRequest,
   onPropertiesChange,
@@ -491,11 +544,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   onContainerSize,
 }) => {
   const cfgUi = useSettings();
+  const sym = useSymmetry();
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const hudCanvasRef = useRef<HTMLCanvasElement>(null);
   // Płótno kafelków podglądu edycji (leży nad płótnem dokumentu) i jego renderer
   const tileCanvasRef = useRef<HTMLCanvasElement>(null);
+  const docPreviewRef = useRef<HTMLCanvasElement>(null);
   // Kanały (panel „Kanały”): filtr kolorów R/G/B nakładany przez GPU przeglądarki na gotowy obraz i nakładka kanałów alfa
   const channelOverlayRef = useRef<HTMLCanvasElement>(null);
   const channelMatrixRef = useRef<SVGFEColorMatrixElement>(null);
@@ -519,7 +575,43 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   const [isPanning, setIsPanning] = useState(false);
   const [isSpacePressed, setIsSpacePressed] = useState(false);
-  const [containerSize, setContainerSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  // rozmiar rzeczywistego widoku; `containerSize` (używany wszędzie dalej) to rozmiar „sceny” obracanej przez CSS (patrz core/ViewXform.ts)
+  const [rawSize, setContainerSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 });
+  const viewRot = useMemo<ViewRot>(() => ({ angle: normAngle(viewAngle), flip: !!viewFlip }), [viewAngle, viewFlip]);
+  const rotated = !isIdentityRot(viewRot);
+  const containerSize = useMemo(() => {
+    const st = stageSize(rawSize.width, rawSize.height, viewRot.angle);
+    return { width: st.width, height: st.height };
+  }, [rawSize.width, rawSize.height, viewRot.angle]);
+  const viewRotRef = useRef(viewRot);
+  viewRotRef.current = viewRot;
+  const rawSizeRef = useRef(rawSize);
+  rawSizeRef.current = rawSize;
+  const stageSizeRef = useRef(containerSize);
+  stageSizeRef.current = containerSize;
+  /** Punkt ekranu (clientX/Y) → współrzędne sceny (dla widoku nieobróconego: położenie względem kontenera). */
+  const clientToStage = (clientX: number, clientY: number): { x: number; y: number } => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    const st = stageSizeRef.current;
+    if (!rect) return { x: clientX, y: clientY };
+    if (!rotatedRef.current) return { x: clientX - rect.left, y: clientY - rect.top };
+    const v = screenToStageVec(clientX - (rect.left + rect.width / 2), clientY - (rect.top + rect.height / 2), viewRotRef.current);
+    return { x: st.width / 2 + v.x, y: st.height / 2 + v.y };
+  };
+  /** Przesunięcie na ekranie (px) → przesunięcie w układzie sceny. */
+  const clientDeltaToStage = (dx: number, dy: number): { x: number; y: number } => (rotatedRef.current ? screenToStageVec(dx, dy, viewRotRef.current) : { x: dx, y: dy });
+  /** Punkt sceny → położenie w kontenerze widoku (dla zwykłych elementów DOM leżących poza sceną). */
+  const stageToContainer = (p: { x: number; y: number }): { x: number; y: number } => {
+    if (!rotatedRef.current) return p;
+    const st = stageSizeRef.current;
+    const raw = rawSizeRef.current;
+    const v = stageToScreenVec(p.x - st.width / 2, p.y - st.height / 2, viewRotRef.current);
+    return { x: raw.width / 2 + v.x, y: raw.height / 2 + v.y };
+  };
+  const rotatedRef = useRef(rotated);
+  rotatedRef.current = rotated;
+  const panRef = useRef(panOffset);
+  panRef.current = panOffset;
 
   // ---- Sesje edycji wektorowej na żywo ----
   const [activeVectorLineSession, setActiveVectorLineSession] = useState<ActiveVectorLineSession | null>(null);
@@ -529,6 +621,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   penRef.current = activeVectorBezierSession;
   const penDragRef = useRef<PenDrag | null>(null);
   const [penMenu, setPenMenu] = useState<{ index: number } | null>(null);
+  /** okno „Zaokrąglij / Zetnij węzeł” (indeks węzła edytowanej krzywej) */
+  const [penCorner, setPenCorner] = useState<{ kind: CornerKind; index: number } | null>(null);
+  const [penCornerError, setPenCornerError] = useState<string | null>(null);
   const [activeVectorShapeSession, setActiveVectorShapeSession] = useState<ActiveVectorShapeSession | null>(null);
   const units = useUnits();
   const unitsRef = useRef(units);
@@ -537,6 +632,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   // Zaznaczona i przeciągana prowadnica (lista jest w silniku, bo należy do całego obrazu)
   const guideSelRef = useRef<string | null>(null);
   const guideDragRef = useRef<string | null>(null);
+  /** Prowadnice z początku gestu (dodanie / przeciąganie): na jego końcu trafia do historii jedna akcja. */
+  const guideBeforeRef = useRef<Guide[] | null>(null);
   const snapEnabledRef = useRef(snapEnabled);
   snapEnabledRef.current = snapEnabled;
   const guidesVisibleRef = useRef(guidesVisible);
@@ -545,7 +642,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   gridVisibleRef.current = gridVisible;
   const rulerMarkXRef = useRef<HTMLDivElement>(null);
   const rulerMarkYRef = useRef<HTMLDivElement>(null);
-  const snapMarkRef = useRef<SKPoint | null>(null);
+  /** Naciśnięcie na już zaznaczonym obiekcie: jeśli przycisk zostanie puszczony w tym samym miejscu, otwiera się menu obiektów */
+  const snapMarkRef = useRef<{ x: number; y: number; kind: SnapMarkKind } | null>(null);
+  /** Punkty innych obiektów i płótna, do których przyciąga się przenoszony obiekt (budowane raz na przeciągnięcie) */
+  const moveSnapCacheRef = useRef<{ key: string; index: SnapIndex } | null>(null);
   // Współrzędne, do których kursor został przyciągnięty (przy naciśnięciu przycisku i przy ostatnim ruchu myszy):
   // `rnd` nie zaokrągla ich do pikseli, żeby obiekt stał dokładnie tam, gdzie wskazuje znacznik przyciągania.
   const snapDownValsRef = useRef<number[]>([]);
@@ -554,6 +654,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     for (const a of snapDownValsRef.current) if (Math.abs(v - a) < 1e-6) return a;
     for (const a of snapMoveValsRef.current) if (Math.abs(v - a) < 1e-6) return a;
     return Math.round(v);
+  };
+  /** Jak `rnd`, ale bez zaokrąglania do pikseli: węzły i uchwyty obiektów wektorowych mogą stać w dowolnym punkcie piksela
+   * (bez wygładzania renderer sam przyciąga obrys do piksela najbliższego węzłowi). */
+  const vnd = (v: number): number => {
+    for (const a of snapDownValsRef.current) if (Math.abs(v - a) < 1e-6) return a;
+    for (const a of snapMoveValsRef.current) if (Math.abs(v - a) < 1e-6) return a;
+    return v;
   };
   const guideAxisRef = useRef(guideAxis);
   guideAxisRef.current = guideAxis;
@@ -581,6 +688,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   // ---- Sesja edycji tekstu (ramka i tekst z formatowaniem fragmentów) ----
   const [activeTextSession, setActiveTextSession] = useState<ActiveTextSession | null>(null);
+  const activeTextSessionRef = useRef<ActiveTextSession | null>(null);
+  activeTextSessionRef.current = activeTextSession;
   // Narzędzia Manipulacja i Pisak działają na istniejących sesjach: gdy sesja jest otwarta, obowiązują zasady narzędzia jej rodzaju
   const sessionKindTool: ToolType | null = activeVectorLineSession
     ? 'line'
@@ -594,8 +703,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           ? 'text'
           : null;
   const activeTool: ToolType =
-    (activeToolProp === 'vector-select' || activeToolProp === 'pen') && sessionKindTool ? sessionKindTool : activeToolProp;
-  const manipKind = activeToolProp === 'vector-select' ? sessionKindTool : null;
+    (activeToolProp === 'vector-select' || activeToolProp === 'pen') && sessionKindTool
+      ? sessionKindTool
+      : activeToolProp === 'transform-content' && engine.getActiveLayer()?.vectorTarget
+        ? 'vector-select' // „Przekształć zawartość” nie istnieje na warstwie wektorowej (zanim App zmieni narzędzie)
+        : activeToolProp;
+  // krzywa tekstu na ścieżce (edycja węzłów) korzysta z narzędzia krzywej, ale pasek opcji pozostaje paskiem tekstu
+  const manipKind = activeToolProp === 'vector-select' ? (activeTextSession && activeVectorBezierSession ? 'text' : sessionKindTool) : null;
   useEffect(() => {
     onVectorEditKind?.(manipKind as 'line' | 'bezier' | 'shapes' | 'text' | 'smart-object' | null);
   }, [manipKind, onVectorEditKind]);
@@ -604,15 +718,19 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   /** Zaznaczanie obiektów wektorowych obszarem (Manipulacja) i przeciąganie zbiorczej ramki. */
   const vecMarqueeRef = useRef<{ start: SKPoint; cur: SKPoint; base: string[]; mode: VecSelMode } | null>(null);
   const [vecBoxHover, setVecBoxHover] = useState(false);
-  const vecGroupDragRef = useRef<{ start: SKPoint } | null>(null);
+  const vecGroupDragRef = useRef<{ start: SKPoint; pts: SnapPoint[]; skipIds: string[]; extraX: number[]; extraY: number[] } | null>(null);
   /** Czy otwarta krzywa pochodzi z Pisaka (trafia wtedy do obiektu z flagą freehand). */
   const penFreehandSessionRef = useRef(false);
+  /** Otwory edytowanej krzywej zamkniętej: poruszają się razem z krzywą (przesuwanie, obrót, skalowanie ramki), ale nie mają własnych węzłów w edycji */
+  const penHolesRef = useRef<PenNode[][] | undefined>(undefined);
   const textRtRef = useRef<RichText>(new RichText());
   const [textVersion, setTextVersion] = useState(0);
   const [textSel, setTextSel] = useState<{ anchor: number; focus: number }>({ anchor: 0, focus: 0 });
   const textSelRef = useRef<{ anchor: number; focus: number }>({ anchor: 0, focus: 0 });
   const textPendingStyleRef = useRef<TextCharStyle>(pickCharStyle(textSettings));
   const textInputRef = useRef<HTMLTextAreaElement>(null);
+  /** Czy trwa edycja znaków (kursor w polu); po kliknięciu w ramkę false aż do kliknięcia we wnętrzu. */
+  const textCaretOnRef = useRef(true);
   const textComposingRef = useRef(false);
   const textDragRef = useRef<{ anchor: number } | null>(null);
   const textDesiredXRef = useRef<number | null>(null);
@@ -629,7 +747,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     textSelRef.current = { anchor, focus };
     setTextSel({ anchor, focus });
   };
+  /** Tekst wzdłuż ścieżki: ścieżka edytowanego tekstu (null: zwykły tekst) i ramka, względem której ścieżka jest aktualna */
+  const textPathRef = useRef<TextPathData | null>(null);
+  const lastPathClickRef = useRef<{ t: number; x: number; y: number } | null>(null);
+  const pathFrameRef = useRef<{ center: SKPoint; width: number; height: number; angle: number } | null>(null);
   const resetTextModel = () => {
+    if (textPathRef.current) onSyncTextSettings?.({ pathOffset: undefined, pathGap: undefined });
+    textPathRef.current = null;
+    pathFrameRef.current = null;
     textRtRef.current = new RichText();
     textHistoryRef.current = { undo: [], redo: [] };
     textDragRef.current = null;
@@ -646,10 +771,12 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   const textLayout = useMemo(() => {
     if (!activeTextSession) return null;
+    // tekst na ścieżce: jedna linia bez zawijania (kursor, zaznaczenie i klawisze działają na znakach, położenie liczy ścieżka)
+    const onPath = !!textPathRef.current;
     return layoutText(
       textRtRef.current,
-      getTextInnerWidth(activeTextSession.width, textSettings),
-      getTextLayoutOptions(textSettings, textPendingStyleRef.current)
+      onPath ? 1e6 : getTextInnerWidth(activeTextSession.width, textSettings),
+      getTextLayoutOptions(onPath ? { ...textSettings, align: 'left' } : textSettings, textPendingStyleRef.current)
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
@@ -707,7 +834,19 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const lassoPointsRef = useRef<SKPoint[]>([]);
   const lassoMultiRef = useRef(false);
   const lassoPressRef = useRef<{ screen: { x: number; y: number }; moved: boolean; first: boolean } | null>(null);
+  /** Lasso punkt po punkcie: liczba punktów sprzed każdego kliknięcia lub pociągnięcia; Backspace cofa całą taką akcję */
+  const lassoStrokesRef = useRef<number[]>([]);
   const [lassoMultiActive, setLassoMultiActive] = useState(false);
+  // Lasso magnetyczne: pole najtańszych dróg od ostatniego punktu zaczepienia, próbka obrazu i bieżąca (jeszcze niezatwierdzona) ścieżka
+  const magFieldRef = useRef<MagneticField | null>(null);
+  const magSrcRef = useRef<HTMLCanvasElement | null>(null);
+  const magLiveRef = useRef<SKPoint[]>([]);
+  const magAnchorsRef = useRef<number[]>([]);
+  const [magLive, setMagLive] = useState<SKPoint[]>([]);
+  const setMagLivePath = (p: SKPoint[]) => {
+    magLiveRef.current = p;
+    setMagLive(p);
+  };
   const setLassoPts = (pts: SKPoint[]) => {
     lassoPointsRef.current = pts;
     setLassoPoints(pts);
@@ -722,6 +861,12 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   const lastDocPtRef = useRef<SKPoint | null>(null);
 
+  // Łatka: zamalowana maska (do puszczenia przycisku, potem do końca liczenia) i trwające liczenie
+  const patchStrokeRef = useRef<PatchStroke | null>(null);
+  const patchRunRef = useRef<{ run: PatchRun; progress: number } | null>(null);
+  const [patchRev, setPatchRev] = useState(0);
+  const bumpPatch = () => setPatchRev((r) => r + 1);
+
   const [isDraggingWandHandle, setIsDraggingWandHandle] = useState(false);
   const wandDragInitialSnapshotRef = useRef<{ imgData: ImageData | null; seedPoint: SKPoint | null } | null>(null);
   const [isDraggingBucketHandle, setIsDraggingBucketHandle] = useState(false);
@@ -731,7 +876,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const gradientDragInitialEndPtRef = useRef<SKPoint | null>(null);
 
   const [panStart, setPanStart] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const panStartPanRef = useRef({ x: 0, y: 0 });
+  const rotateDragRef = useRef<{ cx: number; cy: number; a0: number; p0: number } | null>(null);
   const cursorPosRef = useRef<{ x: number; y: number } | null>(null);
+  /** Wygładzony kierunek ruchu kursora (rad, ekran): obrys pędzla z kątem „podążającym” i pierwsza odbitka pociągnięcia */
+  const hoverDirRef = useRef({ ax: 0, ay: 0, angle: 0, init: false, moved: false });
   const lastBrushStrokeDocPointRef = useRef<SKPoint | null>(null);
   const [isShiftKeyDown, setIsShiftKeyDown] = useState<boolean>(false);
   const [isCtrlKeyDown, setIsCtrlKeyDown] = useState<boolean>(false);
@@ -789,6 +938,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       tool === 'eraser' ||
       tool === 'correction-brush' ||
       tool === 'deform' ||
+      tool === 'patch' ||
       tool === 'color-replace' ||
       tool === 'bucket' ||
       tool === 'gradient' ||
@@ -853,9 +1003,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   }, []);
 
   useEffect(() => {
-    onContainerSize?.(containerSize);
+    onContainerSize?.(rawSize);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [containerSize.width, containerSize.height]);
+  }, [rawSize.width, rawSize.height]);
 
   // Powiadomienie o stanie aktywnej sesji wektorowej
   const isAnyVectorSessionActive = !!(
@@ -871,7 +1021,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   // ---- Zatwierdzanie i anulowanie sesji wektorowych ----
   const commitActiveVectorSession = useCallback(() => {
-    if (activeVectorLineSession) {
+    if (activeTextSession && textPathRef.current && textRtRef.current.length > 0) {
+      const pto = textSessionPathObject(newVectorId())!;
+      engine.vec.commitObject(pto);
+      penRef.current = null;
+      penDragRef.current = null;
+      setPenMenu(null);
+      setActiveVectorBezierSession(null);
+      setActiveTextSession(null);
+      resetTextModel();
+      onCanvasModified();
+    } else if (activeVectorLineSession) {
       engine.commitVectorLine(
         activeVectorLineSession.p0,
         activeVectorLineSession.p1,
@@ -881,8 +1041,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       onCanvasModified();
     } else if (activeVectorBezierSession) {
       const bs = activeVectorBezierSession;
-      engine.commitVectorPath(normalizeOpenEnds(bs.nodes, bs.closed), bs.closed, lineAndCurveSettings, penFreehandSessionRef.current);
+      engine.commitVectorPath(normalizeOpenEnds(bs.nodes, bs.closed), bs.closed, lineAndCurveSettings, penFreehandSessionRef.current, bs.closed ? penHolesRef.current : undefined);
       penFreehandSessionRef.current = false;
+      penHolesRef.current = undefined;
       penRef.current = null;
       penDragRef.current = null;
       setPenMenu(null);
@@ -949,10 +1110,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (activeVectorLineSession) {
       return { ...base, kind: 'line', p0: { ...activeVectorLineSession.p0 }, p1: { ...activeVectorLineSession.p1 }, settings: { ...lineAndCurveSettings } };
     }
+    if (activeTextSession && textPathRef.current) {
+      return textRtRef.current.length === 0 ? null : textSessionPathObject(base.id);
+    }
     if (activeVectorBezierSession) {
       const bs = activeVectorBezierSession;
       if (bs.nodes.length < 2) return null;
-      return { ...base, kind: 'path', nodes: cloneNodes(normalizeOpenEnds(bs.nodes, bs.closed)), closed: bs.closed, settings: { ...lineAndCurveSettings }, freehand: penFreehandSessionRef.current };
+      return { ...base, kind: 'path', nodes: cloneNodes(normalizeOpenEnds(bs.nodes, bs.closed)), closed: bs.closed, settings: { ...lineAndCurveSettings }, freehand: penFreehandSessionRef.current, holes: bs.closed ? penHolesRef.current?.map(cloneNodes) : undefined };
     }
     const sh = activeVectorShapeSession;
     if (sh?.smart) {
@@ -968,6 +1132,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (ts) {
       const rt = textRtRef.current;
       if (rt.length === 0) return null;
+      const pto = textSessionPathObject(base.id);
+      if (pto) return pto;
       return {
         ...base, kind: 'text', center: { ...ts.center }, width: ts.width, height: ts.height, angle: ts.angle, autoHeight: ts.autoHeight,
         runs: rt.runs.map((r) => ({ text: r.text, style: { ...r.style } })), settings: { ...textSettings }, fallback: { ...(textPendingStyleRef.current ?? pickCharStyle(textSettings)) },
@@ -991,6 +1157,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const cancelActiveVectorSession = useCallback(() => {
     engine.vec.cancelEdit();
     penFreehandSessionRef.current = false;
+    penHolesRef.current = undefined;
     freehandRef.current = null;
     setActiveVectorLineSession(null);
     penRef.current = null;
@@ -1048,7 +1215,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   };
 
   const insertText = (raw: string) => {
-    const str = raw.replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
+    const str = raw.replace(/\r\n?/g, '\n').replace(/\t/g, '    ').replace(/\n/g, textPathRef.current ? ' ' : '\n');
     if (!str) return;
     const rt = textRtRef.current;
     const [a, b] = textSelRange();
@@ -1155,7 +1322,54 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     return { x: lx + sess.width / 2 - inset, y: ly + sess.height / 2 - inset };
   };
 
+  /** Obiekt tekstu wzdłuż ścieżki w stanie bieżącej sesji (null: sesja zwykła albo tekst pusty i nie wymuszono) */
+  const textSessionPathObject = (id: string, blend?: 'SrcOver', allowEmpty = false): VecText | null => {
+    const tp = textPathRef.current;
+    if (!tp || !activeTextSession || (!allowEmpty && textRtRef.current.length === 0)) return null;
+    const { pathOffset, pathGap, ...rest } = textSettings;
+    const path = cloneTextPath(tp);
+    const pen = penRef.current;
+    if (pen) {
+      path.nodes = cloneNodes(normalizeOpenEnds(pen.nodes, pen.closed));
+      path.closed = pen.closed;
+    }
+    path.offset = pathOffset ?? tp.offset;
+    path.gap = pathGap ?? tp.gap;
+    return {
+      id,
+      name: null,
+      visible: true,
+      kind: 'text',
+      center: { x: path.nodes[0].x, y: path.nodes[0].y },
+      width: 1,
+      height: 1,
+      angle: 0,
+      autoHeight: false,
+      runs: textRtRef.current.runs.map((r) => ({ text: r.text, style: { ...r.style } })),
+      settings: blend ? { ...rest, blendMode: blend } : { ...rest },
+      fallback: { ...(textPendingStyleRef.current ?? pickCharStyle(textSettings)) },
+      path,
+    };
+  };
+
+  /** Ramka sesji = prostokąt obejmujący ścieżkę (po zmianie węzłów) */
+  const refreshPathFrame = () => {
+    const tp = textPathRef.current;
+    const cb = tp ? penCurveBounds(tp.nodes, tp.closed) : null;
+    if (!tp || !cb) return;
+    const w = Math.max(1, cb.x1 - cb.x0);
+    const h = Math.max(1, cb.y1 - cb.y0);
+    const c = { x: (cb.x0 + cb.x1) / 2, y: (cb.y0 + cb.y1) / 2 };
+    pathFrameRef.current = { center: c, width: w, height: h, angle: 0 };
+    setActiveTextSession((prev) => (prev ? { ...prev, center: c, width: w, height: h, angle: 0, pivot: { ...c } } : prev));
+    bumpText();
+  };
+
   const textIndexAtDocPoint = (pt: SKPoint): number => {
+    if (textPathRef.current) {
+      const o = textSessionPathObject('hit', undefined, true);
+      return o ? pathIndexAt(o, pt) : 0;
+    }
     const lay = textLayoutRef.current;
     const lp = getTextLocalPoint(pt);
     if (!lay || !lp) return 0;
@@ -1353,7 +1567,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   };
 
   const focusTextInput = () => {
+    textCaretOnRef.current = true;
     textInputRef.current?.focus({ preventScroll: true });
+  };
+  /** Wyjście z edycji znaków (klik w ramkę): pole tekstowe traci fokus, więc skróty programu działają na obiekcie. */
+  const leaveTextEditing = () => {
+    textCaretOnRef.current = false;
+    textInputRef.current?.blur();
+    redraw();
   };
 
   // Start sesji tekstu: styl początkowy z paska opcji, fokus w edytorze
@@ -1409,6 +1630,38 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [textSel, textVersion, hasTextSession]);
 
+  // Tekst wzdłuż ścieżki: przesunięcie, skalowanie i obrót ramki przenoszą się na węzły ścieżki
+  useEffect(() => {
+    const tp = textPathRef.current;
+    const sess = activeTextSession;
+    const pf = pathFrameRef.current;
+    if (!tp || !sess || !pf) return;
+    if (sess.center.x === pf.center.x && sess.center.y === pf.center.y && sess.width === pf.width && sess.height === pf.height && sess.angle === pf.angle) return;
+    const co = Math.cos(pf.angle);
+    const so = Math.sin(pf.angle);
+    const cn = Math.cos(sess.angle);
+    const sn = Math.sin(sess.angle);
+    const kx = pf.width > 0 ? Math.max(1, sess.width) / pf.width : 1;
+    const ky = pf.height > 0 ? Math.max(1, sess.height) / pf.height : 1;
+    const map = (q: SKPoint | null): SKPoint | null => {
+      if (!q) return null;
+      const dx = q.x - pf.center.x;
+      const dy = q.y - pf.center.y;
+      const nx = (dx * co + dy * so) * kx;
+      const ny = (-dx * so + dy * co) * ky;
+      return { x: sess.center.x + nx * cn - ny * sn, y: sess.center.y + nx * sn + ny * cn };
+    };
+    tp.nodes = tp.nodes.map((n) => {
+      const a = map(n)!;
+      return { x: a.x, y: a.y, hin: map(n.hin), hout: map(n.hout) };
+    });
+    const k = Math.sqrt(Math.abs(kx * ky));
+    if (Math.abs(k - 1) > 1e-6) onSyncTextSettings?.({ pathOffset: Math.round((textSettings.pathOffset ?? tp.offset) * k), pathGap: Math.round((textSettings.pathGap ?? tp.gap) * k) });
+    pathFrameRef.current = { center: { ...sess.center }, width: sess.width, height: sess.height, angle: sess.angle };
+    bumpText();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTextSession]);
+
   // Automatyczna wysokość ramki utworzonej kliknięciem
   useEffect(() => {
     const sess = activeTextSession;
@@ -1440,6 +1693,50 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
   }, [liveVectorCancelTrigger, cancelActiveVectorSession]);
 
+  // Zaznaczenie AI: wczytanie modelu i kodowanie obrazu w tle po wybraniu narzędzia; zatwierdzenie sesji i zwolnienie pamięci po zmianie
+  const aiDragRef = useRef<AiDrag | null>(null);
+  useEffect(() => {
+    if (activeTool !== 'ai-select') return;
+    engine.aiBegin(selectionSettings.sampleSource || 'image');
+    return () => {
+      aiDragRef.current = null;
+      engine.releaseAiSample();
+      onCanvasModified();
+    };
+  }, [activeTool, engine, selectionSettings.sampleSource]);
+  // zmiana pikseli dokumentu (np. Cofnij) unieważnia embedding
+  useEffect(() => {
+    if (activeTool === 'ai-select') engine.aiIfExists?.onDocumentChanged();
+  }, [engineRevision]);
+  // klawisze sesji: Enter = zatwierdź, Esc = anuluj, Tab = inny wariant maski
+  useEffect(() => {
+    if (activeTool !== 'ai-select') return;
+    const onKey = (e: KeyboardEvent) => {
+      const ai = engine.aiIfExists;
+      if (!ai || !ai.sessionActive) return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && (el as HTMLInputElement).type === 'text'))) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        ai.commit();
+        onCanvasModified();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        ai.cancel();
+        onCanvasModified();
+      } else if (e.key === 'Tab') {
+        e.preventDefault();
+        e.stopPropagation();
+        ai.cycleVariant();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [activeTool, engine, onCanvasModified]);
+
   // Zatwierdzanie sesji po zmianie narzędzia oraz rozpoczynanie i kończenie sesji transformacji
   useEffect(() => {
     if (activeTool !== 'line' && activeVectorLineSession) {
@@ -1451,7 +1748,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (activeTool !== 'shapes' && activeTool !== 'smart-object' && activeVectorShapeSession) {
       commitActiveVectorSession();
     }
-    if (activeTool !== 'text' && activeTextSession) {
+    if (activeTool !== 'text' && activeTextSession && !(textPathRef.current && activeTool === 'bezier')) {
       commitActiveVectorSession();
     }
     if (activeTool === 'transform-content') {
@@ -1460,6 +1757,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
       if (!engine.transformContentSession && engine.selectionManager.hasActiveSelection) {
         engine.beginTransformContent(selectionSettings.interpolation || 'bilinear');
+        onCanvasModified();
+      } else if (engine.transformContentSession && engine.transformContentSession.interpolation !== (selectionSettings.interpolation || 'bilinear')) {
+        // zmiana próbkowania na pasku opcji działa na bieżąco, także przed zatwierdzeniem
+        engine.setTransformInterpolation(selectionSettings.interpolation || 'bilinear');
         onCanvasModified();
       }
     } else if (activeTool === 'transform-selection') {
@@ -1496,6 +1797,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   }, [activeTool, engine, selectionSettings.interpolation, onCanvasModified]);
 
   // Odświeżanie wypełnienia wiadra po zmianie jego parametrów lub koloru, gdy trwa sesja wiadra
+  engine.bucketTexture = bucketTexture;
   useEffect(() => {
     if (activeTool === 'bucket' && engine.bucketSeedPoint) {
       const col = engine.bucketColorSource === 'secondary' ? secondaryColor : primaryColor;
@@ -1512,11 +1814,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     engine,
     selectionSettings.tolerance,
     selectionSettings.wandMode,
+    selectionSettings.wandMetric,
     selectionSettings.sampleSource,
     brushSettings.blendMode,
     brushSettings.antiAliasing,
     primaryColor,
     secondaryColor,
+    bucketTexture,
     onCanvasModified,
   ]);
 
@@ -1530,9 +1834,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const onCanvasModifiedRef = useRef(onCanvasModified);
   onCanvasModifiedRef.current = onCanvasModified;
 
+  /** Ile podbić `engineRevision` dotyczyło samego zaznaczenia (nie wchodzą do klucza treści, więc nie wymuszają złożenia dokumentu). */
+  const selectionOnlyBumpsRef = useRef(0);
   // Wyniki liczone w tle (różdżka, wiadro) odświeżają widok, gdy są gotowe
   useEffect(() => {
-    const cb = () => onCanvasModifiedRef.current();
+    const cb = (selectionOnly?: boolean) => {
+      if (selectionOnly) selectionOnlyBumpsRef.current++;
+      onCanvasModifiedRef.current();
+    };
     engine.onAsyncUpdate = cb;
     return () => {
       if (engine.onAsyncUpdate === cb) engine.onAsyncUpdate = null;
@@ -1580,6 +1889,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     engine,
     selectionSettings.tolerance,
     selectionSettings.wandMode,
+    selectionSettings.wandMetric,
     selectionSettings.sampleSource,
     scheduleWandRefresh,
   ]);
@@ -1639,7 +1949,16 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     // (wysyłanie 12 Mpx do kompozytora), nawet gdy pociągnięcie pędzla dotyka małego obszaru. Dlatego przy dużych
     // dokumentach zawsze pokazujemy płótno kafelków wielkości widoku, odświeżane tylko w zmienionym fragmencie.
     const bigDoc = engine.width * engine.height >= BIG_DOC_PIXELS;
-    if (tv.zoom >= 2 || bigDoc) {
+    if (tr.vectorModeOn()) {
+      // Tryb wektorowy: płótno kafelków zawsze pokazuje dokument (warstwy wektorowe w pikselach ekranu), odrysowywany tylko tam, gdzie się zmienił
+      if (!tilePresentingRef.current) dirty = null;
+      tileWasSessionRef.current = false;
+      tilePresentingRef.current = true;
+      tr.presentVec(tv, cv, dirty, engine.brushEngine.isDrawing);
+      cv.style.visibility = tr.vmBackdrop ? '' : 'hidden';
+      if (tileCanvasRef.current) tileCanvasRef.current.style.visibility = tr.vmBackdrop ? 'hidden' : '';
+    } else if (tv.zoom >= 2 || bigDoc) {
+      if (tileCanvasRef.current) tileCanvasRef.current.style.visibility = '';
       if (tileWasSessionRef.current || !tilePresentingRef.current) {
         tr.clear();
         dirty = null;
@@ -1653,6 +1972,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       tileWasSessionRef.current = false;
       tilePresentingRef.current = false;
       cv.style.visibility = '';
+      if (tileCanvasRef.current) tileCanvasRef.current.style.visibility = '';
     }
   };
 
@@ -1677,12 +1997,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           activeVectorLineSession.p1,
           { ...lineAndCurveSettings, blendMode: 'SrcOver' }
         );
-      } else if (activeVectorBezierSession) {
+      } else if (activeVectorBezierSession && !textPathRef.current) {
         renderVectorPath(
           ctx,
           activeVectorBezierSession.nodes,
           activeVectorBezierSession.closed,
-          { ...lineAndCurveSettings, blendMode: 'SrcOver' }
+          { ...lineAndCurveSettings, blendMode: 'SrcOver' },
+          activeVectorBezierSession.closed ? penHolesRef.current : undefined
         );
       } else if (activeVectorShapeSession?.smart) {
         const sh = activeVectorShapeSession;
@@ -1699,7 +2020,44 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           activeVectorShapeSession.flipX,
           activeVectorShapeSession.flipY
         );
+      } else if (activeTextSession && textPathRef.current) {
+        const pto = textSessionPathObject('text-preview', 'SrcOver');
+        if (!pto) return;
+        const m = ctx.getTransform();
+        if (tileRendererRef.current?.vectorModeOn() && Math.abs(m.a - 1) > 1e-6 && Math.abs(m.a - m.d) < 1e-9 && Math.abs(m.b) < 1e-9 && Math.abs(m.c) < 1e-9) {
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, m.e, m.f);
+          drawVectorObject(ctx, scaleVectorObject(pto, m.a));
+          ctx.restore();
+        } else {
+          drawVectorObject(ctx, pto);
+        }
       } else if (activeTextSession) {
+        // Tryb wektorowy: podgląd tekstu w skali ekranu (jak obiekt na warstwie, ostry), a nie bitmapa w rozdzielczości dokumentu
+        // powiększana do okna - ta daje rozmycie i skoki między kafelkami (zaokrąglanie położenia względem okna).
+        const m = ctx.getTransform();
+        if (tileRendererRef.current?.vectorModeOn() && Math.abs(m.a - 1) > 1e-6 && Math.abs(m.a - m.d) < 1e-9 && Math.abs(m.b) < 1e-9 && Math.abs(m.c) < 1e-9) {
+          const tx = activeTextSession;
+          const obj: VecText = {
+            id: 'text-preview',
+            name: null,
+            visible: true,
+            kind: 'text',
+            center: { x: tx.center.x, y: tx.center.y },
+            width: tx.width,
+            height: tx.height,
+            angle: tx.angle,
+            autoHeight: false,
+            runs: textRtRef.current.runs.map((r) => ({ text: r.text, style: { ...r.style } })),
+            settings: { ...textSettings, blendMode: 'SrcOver' },
+            fallback: { ...(textPendingStyleRef.current ?? pickCharStyle(textSettings)) },
+          };
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, m.e, m.f);
+          drawVectorObject(ctx, scaleVectorObject(obj, m.a));
+          ctx.restore();
+          return;
+        }
         renderVectorText(
           ctx,
           activeTextSession.center,
@@ -1727,6 +2085,15 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (tileCanvas && tileRendererEngineRef.current !== engine) {
       tileRendererRef.current?.dispose();
       tileRendererRef.current = new ViewportTileRenderer(tileCanvas, engine);
+      tileRendererRef.current.docPreviewCanvas = docPreviewRef.current;
+      // tryb wektorowy: pod płótnem kafelków widać płótno dokumentu, dopóki obraz jest przeskalowaną starą klatką lub się dorysowuje
+      tileRendererRef.current.onBackdrop = (on) => {
+        const c = canvasRef.current;
+        if (!c || !tileRendererRef.current?.vectorModeOn()) return;
+        c.style.visibility = on ? '' : 'hidden';
+        // przybliżona (przeskalowana) stara klatka wektorowa nie jest pokazywana: do pełnego renderu widać tylko płótno dokumentu
+        if (tileCanvasRef.current) tileCanvasRef.current.style.visibility = on ? 'hidden' : '';
+      };
       tileRendererEngineRef.current = engine;
     }
     // Widok kafelków (piksele urządzenia): jedna powierzchnia wyświetlająca dokument zarówno w sesji podglądu, jak i poza nią
@@ -1767,7 +2134,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       // zmiana unosi go z pikseli (przebudowa jego obszaru) i od tej klatki rysuje go nakładka podglądu.
       if (engine.vec.pendingLift && !gradientPreview && !bucketPreview && !contentSessionActive) {
         const so = isAnyVectorSessionActive ? liveSessionObject() : null;
-        if (so && engine.vec.sessionDiffers(so)) engine.vec.lift();
+        // pusty tekst (skasowane wszystkie znaki) to też zmiana: bez uniesienia obiekt zostawałby w pikselach warstwy, a pusty
+        // podgląd nie dawał nic do odświeżenia - litera wisiała na płótnie do końca edycji
+        if (so ? engine.vec.sessionDiffers(so) : !!activeTextSession && isAnyVectorSessionActive) engine.vec.lift();
       }
 
       // Jeśli podkład zmienił się w trakcie sesji (np. cofnięcie), odśwież płótno dokumentu bez podglądu
@@ -1902,7 +2271,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         const { p0, p1 } = activeVectorLineSession;
         bounds = boundsForPoints([p0, p1], lineAndCurveSettings.strokeWidth, lineAndCurveSettings.markerSize);
         centerDoc = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
-      } else if (activeVectorBezierSession) {
+      } else if (activeVectorBezierSession && !textPathRef.current) {
         const allPts = penAllPoints(activeVectorBezierSession.nodes);
         bounds = boundsForPoints(allPts, lineAndCurveSettings.strokeWidth, lineAndCurveSettings.markerSize);
         const pb = boundsForPoints(allPts, 0, 0);
@@ -1911,6 +2280,15 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         const sh = activeVectorShapeSession;
         bounds = boundsForShape(sh.center, sh.width, sh.height, sh.angle, sh.smart ? 0 : vectorShapeSettings.strokeWidth);
         centerDoc = sh.center;
+      } else if (activeTextSession && textPathRef.current) {
+        const po = textSessionPathObject('b', undefined, true);
+        const ex = po ? pathTextExtent(po, Math.max(0, textSettings.strokeWidth) * 2 + 24) : null;
+        const x0 = Math.floor(ex?.x0 ?? 0);
+        const y0 = Math.floor(ex?.y0 ?? 0);
+        const x1 = Math.ceil(ex?.x1 ?? 1);
+        const y1 = Math.ceil(ex?.y1 ?? 1);
+        bounds = { left: x0, top: y0, right: x1, bottom: y1, width: x1 - x0, height: y1 - y0 };
+        centerDoc = { x: (x0 + x1) / 2, y: (y0 + y1) / 2 };
       } else {
         const tx = activeTextSession!;
         const extH = Math.max(tx.height, (textLayout?.height ?? 0) + 2 * getTextInset(textSettings));
@@ -1940,7 +2318,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       // Tekst celowo bez klucza (jego stan żyje w mutowalnych refach), więc nie jest odświeżany kluczem.
       let previewKey: string | undefined;
       // Linia, krzywa i figura: podgląd rasteryzowany raz w rozdzielczości dokumentu (identyczne piksele jak po zatwierdzeniu)
-      const docSprite = contentKey === undefined && !gradientPreview && (!!activeVectorLineSession || !!activeVectorBezierSession || !!activeVectorShapeSession);
+      const docSprite = contentKey === undefined && !gradientPreview && (!!activeVectorLineSession || (!!activeVectorBezierSession && !textPathRef.current) || !!activeVectorShapeSession);
       if (contentKey !== undefined) {
         previewKey = contentKey;
       } else if (!isAnyVectorSessionActive && !gradientPreview && bucketPreview) {
@@ -1949,7 +2327,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         previewKey = 'g:' + JSON.stringify(gradientPreview);
       } else if (activeVectorLineSession) {
         previewKey = 'l:' + JSON.stringify([activeVectorLineSession, lineAndCurveSettings, previewBlend]);
-      } else if (activeVectorBezierSession) {
+      } else if (activeVectorBezierSession && !textPathRef.current) {
         previewKey = 'b:' + JSON.stringify([penContentKey(activeVectorBezierSession.nodes, activeVectorBezierSession.closed), lineAndCurveSettings, previewBlend]);
       } else if (activeVectorShapeSession) {
         previewKey = 's:' + JSON.stringify([sessionKeyShape(activeVectorShapeSession), vectorShapeSettings, previewBlend]);
@@ -1968,7 +2346,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           x: p0.x,
           y: p0.y,
         };
-      } else if (activeVectorBezierSession && activeVectorBezierSession.nodes.length > 0) {
+      } else if (activeVectorBezierSession && !textPathRef.current && activeVectorBezierSession.nodes.length > 0) {
         previewMove = {
           key: 'b:' + penShapeKey(activeVectorBezierSession.nodes, activeVectorBezierSession.closed) + JSON.stringify([lineAndCurveSettings, previewBlend]),
           x: activeVectorBezierSession.nodes[0].x,
@@ -2032,7 +2410,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       });
       // Nakładka: kafelki zawierają tylko podgląd, a tło to zwykłe płótno dokumentu (identyczne w całym widoku).
       // Gdy podgląd wymaga pełnej kompozycji (tryb mieszania, warstwy nad aktywną), dokument rysują kafelki, a płótno ukrywamy.
-      if (canvasRef.current) canvasRef.current.style.visibility = tr.isOverlay() ? '' : 'hidden';
+      // tryb wektorowy: podkład z płótna dokumentu pod brakującymi fragmentami (zoom, przesuwanie) także podczas edycji obiektu
+      if (canvasRef.current) canvasRef.current.style.visibility = tr.isOverlay() || (tr.vectorModeOn() && tr.vmBackdrop) ? '' : 'hidden';
+      if (tileCanvasRef.current) tileCanvasRef.current.style.visibility = tr.vectorModeOn() && tr.vmBackdrop ? 'hidden' : '';
       return;
     }
 
@@ -2080,6 +2460,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     presentIdle(null);
   }, [
     engine,
+    cfgUi.vectorRender,
     activeVectorLineSession,
     activeVectorBezierSession,
     activeVectorShapeSession,
@@ -2105,11 +2486,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const liveSessionObject = (): VectorObject | null => {
     const base = { id: 'live', name: null, visible: true };
     let o: VectorObject | null = null;
-    if (activeVectorLineSession) {
+    if (activeTextSession && textPathRef.current && textRtRef.current.length > 0) {
+      o = textSessionPathObject('live')!;
+    } else if (activeVectorLineSession) {
       o = { ...base, kind: 'line', p0: { ...activeVectorLineSession.p0 }, p1: { ...activeVectorLineSession.p1 }, settings: lineAndCurveSettings };
     } else if (activeVectorBezierSession && activeVectorBezierSession.nodes.length >= 2) {
       const bs = activeVectorBezierSession;
-      o = { ...base, kind: 'path', nodes: cloneNodes(normalizeOpenEnds(bs.nodes, bs.closed)), closed: bs.closed, settings: lineAndCurveSettings, freehand: penFreehandSessionRef.current };
+      o = { ...base, kind: 'path', nodes: cloneNodes(normalizeOpenEnds(bs.nodes, bs.closed)), closed: bs.closed, settings: lineAndCurveSettings, freehand: penFreehandSessionRef.current, holes: bs.closed ? penHolesRef.current?.map(cloneNodes) : undefined };
     } else if (activeVectorShapeSession?.smart) {
       const sh = activeVectorShapeSession;
       const sm = sh.smart!;
@@ -2140,7 +2523,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   useEffect(() => {
     if (!engine.vec.liveEditing || !isAnyVectorSessionActive) return;
     const o = liveSessionObject();
+    // pusty tekst (skasowane wszystkie znaki) też trzeba zgłosić: obiekt znika z płótna, zamiast zostawiać ostatnią klatkę
     if (o) engine.vec.updateLive(o);
+    else if (activeTextSession) engine.vec.updateLive(null);
   }, [
     engine,
     isAnyVectorSessionActive,
@@ -2172,7 +2557,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       vecActive ? lineAndCurveSettings : null,
       vecActive ? vectorShapeSettings : null,
       isAnyVectorSessionActive,
-      engineRevision,
+      engineRevision - selectionOnlyBumpsRef.current,
       engine.width,
       engine.height,
       engine.activeLayerIndex,
@@ -2232,18 +2617,39 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   }, []);
 
   // Przeliczanie współrzędnych dokumentu
+  /** Nacisk, nachylenie i czas zdarzenia wskaźnika dla pędzla: pisak podaje je z urządzenia, mysz i dotyk mają nacisk 100%. */
+  const brushSample = (ev: React.PointerEvent | PointerEvent): BrushSample => {
+    const pen = ev.pointerType === 'pen';
+    return {
+      pressure: pen ? Math.max(0.02, ev.pressure) : 1,
+      tilt: pen ? Math.min(1, Math.hypot(ev.tiltX || 0, ev.tiltY || 0) / 90) : 0,
+      t: ev.timeStamp,
+      dir: hoverDirRef.current.moved ? hoverDirRef.current.angle : undefined,
+    };
+  };
+
   const getDocPoint = useCallback(
     (e: React.PointerEvent | PointerEvent | MouseEvent, clamp: boolean = false): SKPoint | null => {
       if (!canvasRef.current) return null;
-      const rect = canvasRef.current.getBoundingClientRect();
-      const docX =
-        rect.width > 0
-          ? ((e.clientX - rect.left) / rect.width) * engine.width
-          : (e.clientX - rect.left) / zoom;
-      const docY =
-        rect.height > 0
-          ? ((e.clientY - rect.top) / rect.height) * engine.height
-          : (e.clientY - rect.top) / zoom;
+      let docX: number;
+      let docY: number;
+      if (rotatedRef.current) {
+        // obrócony/odbity widok: punkt ekranu → scena → dokument (płótno dokumentu leży w scenie osiowo)
+        const sp = clientToStage(e.clientX, e.clientY);
+        const st = stageSizeRef.current;
+        docX = (sp.x - (st.width / 2 + panRef.current.x - (engine.width * zoom) / 2)) / zoom;
+        docY = (sp.y - (st.height / 2 + panRef.current.y - (engine.height * zoom) / 2)) / zoom;
+      } else {
+        const rect = canvasRef.current.getBoundingClientRect();
+        docX =
+          rect.width > 0
+            ? ((e.clientX - rect.left) / rect.width) * engine.width
+            : (e.clientX - rect.left) / zoom;
+        docY =
+          rect.height > 0
+            ? ((e.clientY - rect.top) / rect.height) * engine.height
+            : (e.clientY - rect.top) / zoom;
+      }
       if (clamp) {
         return {
           x: Math.max(0, Math.min(engine.width, docX)),
@@ -2268,6 +2674,129 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     },
     [containerSize, panOffset, engine.width, engine.height, zoom]
   );
+
+  /** Położenie kursora tekstu na ekranie (px kontenera) albo null, gdy nie ma sesji tekstu. */
+  const textCaretScreen = (): SKPoint | null => {
+    const sess = activeTextSession;
+    if (!sess || !textLayout) return null;
+    if (textPathRef.current) {
+      const o = textSessionPathObject('caret', undefined, true);
+      const pc = o ? pathCaret(o, textSel.focus) : null;
+      const q = pc ?? { x: textPathRef.current.nodes[0].x, y: textPathRef.current.nodes[0].y, a: 0, fs: textSettings.fontSize };
+      return docToScreen({ x: q.x + Math.sin(q.a) * q.fs * 0.3, y: q.y - Math.cos(q.a) * q.fs * 0.3 });
+    }
+    const inset = getTextInset(textSettings);
+    const c = getCaretInfo(textLayout, textSel.focus);
+    const lx = c.x - sess.width / 2 + inset;
+    const ly = c.top + c.height / 2 - sess.height / 2 + inset;
+    const cos = Math.cos(sess.angle);
+    const sin = Math.sin(sess.angle);
+    return docToScreen({ x: sess.center.x + lx * cos - ly * sin, y: sess.center.y + lx * sin + ly * cos });
+  };
+
+  // Kursor tekstu wyszedł poza widoczny obszar (pisanie, strzałki): przesuwamy widok tak, by go było widać.
+  // To zwykłe przesunięcie widoku (jak ręką), więc obraz jest dorysowywany normalnie; panOffset celowo poza zależnościami,
+  // żeby ręczne przesunięcie widoku nie cofało się do kursora.
+  useEffect(() => {
+    const el = containerRef.current;
+    const cs = textCaretScreen();
+    if (!el || !cs) return;
+    // tylko podczas pisania / ruchu kursora tekstu - nie podczas przenoszenia, obrotu i zmiany rozmiaru ramki
+    if (activeVectorHandleRef.current) return;
+    const m = 40;
+    const w = stageSizeRef.current.width || el.clientWidth;
+    const h = stageSizeRef.current.height || el.clientHeight;
+    const dx = cs.x < m ? m - cs.x : cs.x > w - m ? w - m - cs.x : 0;
+    const dy = cs.y < m ? m - cs.y : cs.y > h - m ? h - m - cs.y : 0;
+    if (dx || dy) onUpdatePan({ x: panOffset.x + dx, y: panOffset.y + dy });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [textSel, textVersion, textLayout]);
+
+  // Rozmiar zaznaczenia / edytowanego obiektu na pasku statusu (element #status-bar-size wypełniany bezpośrednio)
+  const selBoundsCacheRef = useRef<{ rev: number; tool: string; w: number; h: number } | null>(null);
+  const selSizeTimerRef = useRef<number | null>(null);
+  const [, setSelSizeTick] = useState(0);
+  useEffect(() => () => { if (selSizeTimerRef.current !== null) clearTimeout(selSizeTimerRef.current); }, []);
+  useEffect(() => {
+    const el = document.getElementById('status-bar-size');
+    if (!el) return;
+    let w: number | null = null;
+    let h: number | null = null;
+    let extra = '';
+    const box = (pts: SKPoint[]) => {
+      if (pts.length === 0) return;
+      const xs = pts.map((q) => q.x);
+      const ys = pts.map((q) => q.y);
+      w = Math.max(...xs) - Math.min(...xs);
+      h = Math.max(...ys) - Math.min(...ys);
+    };
+    const isSel = activeTool === 'select-rect' || activeTool === 'select-lasso' || activeTool === 'magic-wand';
+    if (activeVectorLineSession) {
+      const s = activeVectorLineSession;
+      box([s.p0, s.p1]);
+      extra = `, dł. ${fmtUnit(Math.hypot(s.p1.x - s.p0.x, s.p1.y - s.p0.y), unitsRef.current.unit, unitsRef.current.dpi)}`;
+    } else if (activeVectorShapeSession) {
+      w = activeVectorShapeSession.width;
+      h = activeVectorShapeSession.height;
+    } else if (activeTextSession) {
+      w = activeTextSession.width;
+      h = activeTextSession.height;
+    } else if (activeVectorBezierSession && activeVectorBezierSession.nodes.length > 0) {
+      box(activeVectorBezierSession.nodes.flatMap((n) => [n, ...(n.hin ? [n.hin] : []), ...(n.hout ? [n.hout] : [])]));
+    } else if (isDrawing && dragStartPoint && currentDragPoint && (isSel || ['line', 'shapes', 'smart-object', 'text'].includes(activeTool))) {
+      if (activeTool === 'select-lasso' && lassoPoints.length > 1) box(lassoPoints);
+      else box([dragStartPoint, currentDragPoint]);
+    } else if (isTransformTool && engine.selectionManager.transformState) {
+      w = engine.selectionManager.transformState.width;
+      h = engine.selectionManager.transformState.height;
+    } else if (isSel) {
+      const c = selBoundsCacheRef.current;
+      if (c && c.rev === engineRevision && c.tool === activeTool) {
+        w = c.w;
+        h = c.h;
+      } else if (activeTool === 'magic-wand') {
+        // Rozmiar różdżki liczymy dopiero po chwili bez zmian (uchwyt i suwak tolerancji zmieniają zaznaczenie przy każdym ruchu)
+        if (selSizeTimerRef.current !== null) clearTimeout(selSizeTimerRef.current);
+        const rev = engineRevision;
+        selSizeTimerRef.current = window.setTimeout(() => {
+          selSizeTimerRef.current = null;
+          const b = engine.selectionManager.getSelectionBoundsFast();
+          selBoundsCacheRef.current = { rev, tool: 'magic-wand', w: b ? b.width : 0, h: b ? b.height : 0 };
+          setSelSizeTick((n) => n + 1);
+        }, 250);
+      } else {
+        const b = engine.selectionManager.getSelectionBoundsFast();
+        selBoundsCacheRef.current = { rev: engineRevision, tool: activeTool, w: b ? b.width : 0, h: b ? b.height : 0 };
+        if (b) {
+          w = b.width;
+          h = b.height;
+        }
+      }
+    } else if (activeToolProp === 'vector-select') {
+      const layer = engine.getActiveLayer();
+      if (layer && layer.vectorTarget) {
+        const ids = new Set(engine.vec.selectedIds(layer));
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const o of layer.vectorObjects) {
+          if (!ids.has(o.id)) continue;
+          const b = vectorObjectTightBounds(o);
+          x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1);
+        }
+        if (x1 > x0 && y1 > y0) {
+          w = x1 - x0;
+          h = y1 - y0;
+        }
+      }
+    }
+    if (w === null || h === null || (w <= 0 && h <= 0)) {
+      el.textContent = '';
+      el.style.display = 'none';
+      return;
+    }
+    const u = unitsRef.current;
+    el.textContent = `Rozmiar: ${fmtUnit(w, u.unit, u.dpi)} × ${fmtUnit(h, u.unit, u.dpi)} ${UNIT_LABEL[u.unit]}${extra}`;
+    el.style.display = '';
+  });
 
   const updateStatusBarPos = (pt: SKPoint | null) => {
     const el = document.getElementById('status-bar-cursor-pos');
@@ -2298,7 +2827,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       if (settings.shapeKind === 'round-rect') {
         const maxR = Math.min(halfW, halfH);
         const r = Math.max(0, Math.min(maxR, settings.cornerRadius ?? 16));
-        localX = halfW - r;
+        // uchwyt w lewym górnym rogu; przy małym promieniu odsunięty od uchwytu zmiany rozmiaru, żeby dało się go złapać
+        localX = -halfW + Math.min(Math.max(r, 14 / Math.max(zoom, 0.05)), halfW);
         localY = -halfH;
       } else if (settings.shapeKind === 'star') {
         const numPoints = Math.max(3, settings.starPoints || 5);
@@ -2326,7 +2856,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         y: center.y + localX * sin + localY * cos,
       };
     },
-    []
+    [zoom]
   );
 
   const getArrowShaftModifierDocPoint = useCallback(
@@ -2358,9 +2888,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     (e: React.PointerEvent | PointerEvent | MouseEvent): string | null => {
       const container = containerRef.current;
       if (!container) return null;
-      const rect = container.getBoundingClientRect();
-      const mouseX = e.clientX - rect.left;
-      const mouseY = e.clientY - rect.top;
+      const msp = clientToStage(e.clientX, e.clientY);
+      const mouseX = msp.x;
+      const mouseY = msp.y;
 
       if (activeVectorLineSession) {
         const p0Screen = docToScreen(activeVectorLineSession.p0);
@@ -2439,11 +2969,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         const localMouseY = (mouseY - docToScreen(sess.center).y) / zoom;
         const unrotX = localMouseX * cos + localMouseY * sin;
         const unrotY = -localMouseX * sin + localMouseY * cos;
-        if (Math.abs(unrotX) <= sess.width / 2 && Math.abs(unrotY) <= sess.height / 2) {
+        // ramka tekstu: zewnętrzny pas 6 px ekranu wokół krawędzi też przesuwa (kursor zmienia się już na samej linii)
+        const outTol = isTextSess ? 6 / zoom : 0;
+        if (Math.abs(unrotX) <= sess.width / 2 + outTol && Math.abs(unrotY) <= sess.height / 2 + outTol) {
           if (isTextSess) {
             // Wnętrze ramki tekstu = edycja (kursor/zaznaczenie); przesuwanie za obrzeże ramki
             const edgeDist = Math.min(sess.width / 2 - Math.abs(unrotX), sess.height / 2 - Math.abs(unrotY));
-            return edgeDist * zoom <= 6 ? 'move' : 'text-body';
+            return edgeDist * zoom <= 6 ? 'move' : 'text-body';  // edgeDist < 0 = na zewnętrznym pasie
           }
           return 'move';
         }
@@ -2469,8 +3001,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     const container = containerRef.current;
     if (!st || !container) return null;
 
-    const cWidth = container.clientWidth;
-    const cHeight = container.clientHeight;
+    const cWidth = stageSizeRef.current.width || container.clientWidth;
+    const cHeight = stageSizeRef.current.height || container.clientHeight;
     const screenCenterX = cWidth / 2 + panOffset.x;
     const screenCenterY = cHeight / 2 + panOffset.y;
 
@@ -2531,11 +3063,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       if (activeTool === 'transform-content' && engine.perspectiveActive && containerRef.current) {
         const quad = engine.getPerspectiveQuad();
         if (quad) {
-          const crect = containerRef.current.getBoundingClientRect();
-          const mx = e.clientX - crect.left;
-          const my = e.clientY - crect.top;
-          const cx = containerRef.current.clientWidth / 2 + panOffset.x;
-          const cy = containerRef.current.clientHeight / 2 + panOffset.y;
+          const msp = clientToStage(e.clientX, e.clientY);
+          const mx = msp.x;
+          const my = msp.y;
+          const cx = stageSizeRef.current.width / 2 + panOffset.x;
+          const cy = stageSizeRef.current.height / 2 + panOffset.y;
           for (let i = 0; i < 4; i++) {
             const sx = (quad[i].x - engine.width / 2) * zoom + cx;
             const sy = (quad[i].y - engine.height / 2) * zoom + cy;
@@ -2549,9 +3081,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       const geom = getTransformScreenGeometry();
       if (!geom || !containerRef.current) return null;
 
-      const rect = containerRef.current.getBoundingClientRect();
-      const mouseX = e.clientX - rect.left;
-      const mouseY = e.clientY - rect.top;
+      const msp = clientToStage(e.clientX, e.clientY);
+      const mouseX = msp.x;
+      const mouseY = msp.y;
 
       // 1. Pivot
       if (Math.hypot(mouseX - geom.pivotScreen.x, mouseY - geom.pivotScreen.y) <= 8) {
@@ -2849,13 +3381,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
 
       const startPt = vectorDragStartPtRef.current;
-      const dx = Math.round(pt.x - startPt.x);
-      const dy = Math.round(pt.y - startPt.y);
+      const dx = (pt.x - startPt.x);
+      const dy = (pt.y - startPt.y);
 
       if (activeVectorLineSession) {
         const init = vectorInitialSessionStateRef.current as ActiveVectorLineSession;
         if (activeHandle === 'p0') {
-          let p0 = { x: rnd(pt.x), y: rnd(pt.y) };
+          let p0 = { x: vnd(pt.x), y: vnd(pt.y) };
           if (shiftKey) {
             const ldx = p0.x - init.p1.x;
             const ldy = p0.y - init.p1.y;
@@ -2864,13 +3396,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             const snappedAngle = Math.round(angle / step) * step;
             const dist = Math.hypot(ldx, ldy);
             p0 = {
-              x: Math.round(init.p1.x + Math.cos(snappedAngle) * dist),
-              y: Math.round(init.p1.y + Math.sin(snappedAngle) * dist),
+              x: (init.p1.x + Math.cos(snappedAngle) * dist),
+              y: (init.p1.y + Math.sin(snappedAngle) * dist),
             };
           }
           setActiveVectorLineSession({ p0, p1: init.p1 });
         } else if (activeHandle === 'p1') {
-          let p1 = { x: rnd(pt.x), y: rnd(pt.y) };
+          let p1 = { x: vnd(pt.x), y: vnd(pt.y) };
           if (shiftKey) {
             const ldx = p1.x - init.p0.x;
             const ldy = p1.y - init.p0.y;
@@ -2879,8 +3411,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             const snappedAngle = Math.round(angle / step) * step;
             const dist = Math.hypot(ldx, ldy);
             p1 = {
-              x: Math.round(init.p0.x + Math.cos(snappedAngle) * dist),
-              y: Math.round(init.p0.y + Math.sin(snappedAngle) * dist),
+              x: (init.p0.x + Math.cos(snappedAngle) * dist),
+              y: (init.p0.y + Math.sin(snappedAngle) * dist),
             };
           }
           setActiveVectorLineSession({ p0: init.p0, p1 });
@@ -2891,6 +3423,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             if (Math.abs(moveDx) >= Math.abs(moveDy)) moveDy = 0;
             else moveDx = 0;
           }
+          const sn = snapMoveDelta({ pts: lineSnapPoints(init.p0, init.p1), skipIds: [engine.vec.editingInfo?.id] }, moveDx, moveDy, shiftKey && moveDx === 0, shiftKey && moveDy === 0);
+          moveDx = sn.dx;
+          moveDy = sn.dy;
           setActiveVectorLineSession({
             p0: { x: init.p0.x + moveDx, y: init.p0.y + moveDy },
             p1: { x: init.p1.x + moveDx, y: init.p1.y + moveDy },
@@ -2933,7 +3468,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
           if (vectorShapeSettings.shapeKind === 'rect' || vectorShapeSettings.shapeKind === 'round-rect') {
             const maxR = Math.min(width, height) / 2;
-            const newR = Math.max(0, Math.min(maxR, Math.round(width / 2 - localX)));
+            const newR = Math.max(0, Math.min(maxR, Math.round(width / 2 + localX)));
             onChangeVectorShapeSettings?.({ cornerRadius: newR });
           } else if (vectorShapeSettings.shapeKind === 'star') {
             const outerR = Math.min(width, height) / 2;
@@ -2970,33 +3505,26 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             if (Math.abs(moveDx) >= Math.abs(moveDy)) moveDy = 0;
             else moveDx = 0;
           }
-          // Krawędzie i środek obwiedni obiektu przyciągają się do prowadnic w promieniu 8 pikseli ekranu
-          if (snapEnabledRef.current) {
-            const ac = Math.abs(Math.cos(init.angle));
-            const as = Math.abs(Math.sin(init.angle));
-            const hw = (ac * init.width + as * init.height) / 2;
-            const hh = (as * init.width + ac * init.height) / 2;
-            const tolG = 8 / Math.max(zoom, 0.05);
-            let bestX: number | null = null;
-            let bestY: number | null = null;
-            for (const g of snapGuides()) {
-              const cx = init.center.x + moveDx;
-              const cy = init.center.y + moveDy;
-              if (g.axis === 'v') {
-                for (const edge of [cx - hw, cx, cx + hw]) {
-                  const d = g.pos - edge;
-                  if (Math.abs(d) <= tolG && (bestX === null || Math.abs(d) < Math.abs(bestX))) bestX = d;
-                }
-              } else {
-                for (const edge of [cy - hh, cy, cy + hh]) {
-                  const d = g.pos - edge;
-                  if (Math.abs(d) <= tolG && (bestY === null || Math.abs(d) < Math.abs(bestY))) bestY = d;
-                }
-              }
-            }
-            if (bestX !== null && !(shiftKey && moveDx === 0)) moveDx += bestX;
-            if (bestY !== null && !(shiftKey && moveDy === 0)) moveDy += bestY;
-          }
+          // Punkty obiektu (narożniki, środki boków, środek) przyciągają się do punktów reszty rysunku, a gdy ich nie ma:
+          // krawędzie i środek obwiedni do prowadnic
+          const ac = Math.abs(Math.cos(init.angle));
+          const as = Math.abs(Math.sin(init.angle));
+          const hw = (ac * init.width + as * init.height) / 2;
+          const hh = (as * init.width + ac * init.height) / 2;
+          const sn = snapMoveDelta(
+            {
+              pts: frameSnapPoints(init.center, init.width, init.height, init.angle, !!init.flipX, !!init.flipY, isTextSess || activeVectorShapeSession?.smart ? undefined : init.settings),
+              skipIds: [engine.vec.editingInfo?.id],
+              extraX: [init.center.x - hw, init.center.x + hw],
+              extraY: [init.center.y - hh, init.center.y + hh],
+            },
+            moveDx,
+            moveDy,
+            shiftKey && moveDx === 0,
+            shiftKey && moveDy === 0
+          );
+          moveDx = sn.dx;
+          moveDy = sn.dy;
           setGeomSession({
             ...init,
             center: { x: init.center.x + moveDx, y: init.center.y + moveDy },
@@ -3119,10 +3647,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
         if (Math.abs(init.angle) < 0.001) {
           // krawędzie zaokrąglamy osobno, żeby przyciągnięta krawędź została dokładnie na swoim miejscu
-          const left = rnd(newCenterX - newW / 2);
-          const top = rnd(newCenterY - newH / 2);
-          let right = rnd(newCenterX + newW / 2);
-          let bottom = rnd(newCenterY + newH / 2);
+          const left = vnd(newCenterX - newW / 2);
+          const top = vnd(newCenterY - newH / 2);
+          let right = vnd(newCenterX + newW / 2);
+          let bottom = vnd(newCenterY + newH / 2);
           if (right - left < 1) right = left + 1;
           if (bottom - top < 1) bottom = top + 1;
           newW = right - left;
@@ -3185,22 +3713,22 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           const snappedAngle = Math.round(angle / step) * step;
           const lineDist = Math.hypot(dx, dy);
           p1 = {
-            x: Math.round(startPt.x + Math.cos(snappedAngle) * lineDist),
-            y: Math.round(startPt.y + Math.sin(snappedAngle) * lineDist),
+            x: (startPt.x + Math.cos(snappedAngle) * lineDist),
+            y: (startPt.y + Math.sin(snappedAngle) * lineDist),
           };
         }
         setActiveVectorLineSession({
-          p0: { x: rnd(startPt.x), y: rnd(startPt.y) },
-          p1: { x: rnd(p1.x), y: rnd(p1.y) },
+          p0: { x: vnd(startPt.x), y: vnd(startPt.y) },
+          p1: { x: vnd(p1.x), y: vnd(p1.y) },
         });
         return;
       }
 
       if (activeTool === 'shapes' || activeTool === 'smart-object' || activeTool === 'text') {
-        const startX = rnd(startPt.x);
-        const startY = rnd(startPt.y);
-        const curX = rnd(pt.x);
-        const curY = rnd(pt.y);
+        const startX = vnd(startPt.x);
+        const startY = vnd(startPt.y);
+        const curX = vnd(pt.x);
+        const curY = vnd(pt.y);
 
         let w = 0;
         let h = 0;
@@ -3312,11 +3840,15 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         setGuidesRev((r) => r + 1);
       },
       setGuidePos: (id, pos) => {
+        const gb = engine.snapshotGuides();
         engine.moveGuide(id, pos);
+        engine.recordGuides(gb);
         setGuidesRev((r) => r + 1);
       },
       removeGuide: (id) => {
+        const gb = engine.snapshotGuides();
         engine.removeGuide(id);
+        engine.recordGuides(gb);
         if (guideSelRef.current === id) guideSelRef.current = null;
         setGuidesRev((r) => r + 1);
         onVectorSelectionChangeRef.current?.();
@@ -3333,13 +3865,15 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           const sa = Math.sin(old.angle);
           const cb = Math.cos(n.angle);
           const sb = Math.sin(n.angle);
-          const nodes = mapPenPoints(pen.nodes, (q) => {
+          const place = (q: SKPoint) => {
             const dx = q.x - old.cx;
             const dy = q.y - old.cy;
             const lx = (dx * ca + dy * sa) * sx;
             const ly = (-dx * sa + dy * ca) * sy;
             return { x: n.cx + lx * cb - ly * sb, y: n.cy + lx * sb + ly * cb };
-          });
+          };
+          const nodes = mapPenPoints(pen.nodes, place);
+          if (penHolesRef.current) penHolesRef.current = penHolesRef.current.map((r) => mapPenPoints(r, place));
           setPenRef.current({ ...pen, nodes, frameAngle: n.angle });
           return;
         }
@@ -3428,7 +3962,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       e.preventDefault();
       // Nasłuch w fazie przechwytywania: zdarzenie nie dociera do skrótu usuwającego zawartość warstwy
       e.stopImmediatePropagation();
+      const gb = engine.snapshotGuides();
       engine.removeGuide(guideSelRef.current);
+      engine.recordGuides(gb);
       guideSelRef.current = null;
       setGuidesRev((r) => r + 1);
       onVectorSelectionChangeRef.current?.();
@@ -3438,8 +3974,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   }, [activeTool, engine]);
 
   const penScreenPos = (e: { clientX: number; clientY: number }) => {
-    const rect = containerRef.current?.getBoundingClientRect();
-    return { x: e.clientX - (rect?.left ?? 0), y: e.clientY - (rect?.top ?? 0) };
+    return clientToStage(e.clientX, e.clientY);
   };
 
   /**
@@ -3604,6 +4139,95 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     setPenMenu(null);
   };
 
+  /** Otwiera okno zaokrąglenia / ścięcia dla węzła edytowanej krzywej (tylko ostry węzeł z odcinkiem po obu stronach). */
+  const penOpenCorner = (kind: CornerKind, index: number) => {
+    const sess = penRef.current;
+    if (!sess || !canRoundNode(sess.nodes, index, sess.closed)) return;
+    setPenMenu(null);
+    setPenCornerError(null);
+    setPenCorner({ kind, index });
+  };
+
+  /** Zatwierdza okno: zamienia węzeł na łuk lub ścięcie. Przy błędzie okno zostaje otwarte z komunikatem. */
+  const penApplyCorner = (valuePx: number) => {
+    const dlg = penCorner;
+    const sess = penRef.current;
+    if (!dlg || !sess) return;
+    const res = roundNode(sess.nodes, dlg.index, sess.closed, dlg.kind, valuePx);
+    if (!res.ok) {
+      const u = unitsRef.current;
+      setPenCornerError(
+        res.reason === 'tooLarge'
+          ? `Za duża wartość: sąsiednie odcinki pozwalają najwyżej na ${fmtUnit(res.max ?? 0, u.unit, u.dpi)} ${UNIT_LABEL[u.unit]}.`
+          : res.reason === 'straight'
+            ? 'Odcinki przy tym węźle leżą na jednej prostej – nie ma czego zaokrąglić ani ściąć.'
+            : res.reason === 'notSharp'
+              ? 'Zaokrąglić można tylko ostry węzeł (bez uchwytów).'
+              : res.reason === 'ends'
+                ? 'Końcowych węzłów krzywej otwartej nie można zaokrąglić ani ściąć.'
+                : 'Nie można wykonać operacji dla tej wartości.',
+      );
+      return;
+    }
+    setPen({ ...sess, nodes: res.nodes, selected: res.selected, phase: 'editing' });
+    setPenCorner(null);
+    setPenCornerError(null);
+  };
+
+  /** Polecenia menu węzła jako zwykłe polecenia (skróty, Ctrl+F): działają na zaznaczonym węźle edytowanej krzywej. Stan czytany na żądanie. */
+  const nodeCmdProviderRef = useRef<() => MenuCommand[]>(() => []);
+  nodeCmdProviderRef.current = () => {
+    const G = 'Węzeł krzywej';
+    const cur = () => {
+      const s = penRef.current;
+      return s && s.phase === 'editing' && s.selected >= 0 && s.selected < s.nodes.length ? s : null;
+    };
+    const out: MenuCommand[] = PEN_MODES.map((m) => ({
+      id: `${G}/${m.label}`,
+      group: G,
+      name: m.label,
+      builtin: false,
+      disabled: (() => { const s = cur(); return !s || !penModeAvailable(s.nodes, s.selected, s.closed, m.id); })(),
+      run: () => {
+        const s = cur();
+        if (!s || !penModeAvailable(s.nodes, s.selected, s.closed, m.id)) return;
+        setPen({ ...s, nodes: setNodeMode(s.nodes, s.selected, m.id, s.closed) });
+        setPenMenu(null);
+      },
+    }));
+    for (const [kind, name] of [['fillet', 'Zaokrąglij węzeł…'], ['chamfer', 'Zetnij węzeł…']] as [CornerKind, string][]) {
+      out.push({
+        id: `${G}/${name}`,
+        group: G,
+        name,
+        builtin: false,
+        disabled: (() => { const s = cur(); return !s || !canRoundNode(s.nodes, s.selected, s.closed); })(),
+        run: () => { const s = cur(); if (s && canRoundNode(s.nodes, s.selected, s.closed)) penOpenCorner(kind, s.selected); },
+      });
+    }
+    out.push({
+      id: `${G}/Otwórz krzywą tutaj`,
+      group: G,
+      name: 'Otwórz krzywą tutaj',
+      builtin: false,
+      disabled: (() => { const s = cur(); return !s || !s.closed || s.nodes.length < 3; })(),
+      run: () => { const s = cur(); if (s && s.closed && s.nodes.length >= 3) penOpenAt(s.selected); },
+    });
+    out.push({
+      id: `${G}/Usuń węzeł`,
+      group: G,
+      name: 'Usuń węzeł',
+      builtin: false,
+      disabled: (() => { const s = cur(); return !s || s.nodes.length <= 2; })(),
+      run: () => { const s = cur(); if (s && s.nodes.length > 2) penDeleteNode(s.selected); },
+    });
+    return out;
+  };
+  useEffect(() => {
+    setNodeCommandProvider(() => nodeCmdProviderRef.current());
+    return () => setNodeCommandProvider(null);
+  }, []);
+
   const penSnap45 = (origin: SKPoint, p: SKPoint): SKPoint => {
     const dx = p.x - origin.x;
     const dy = p.y - origin.y;
@@ -3622,9 +4246,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
     const ms = penScreenPos(e);
-    const rounded = { x: rnd(pt.x), y: rnd(pt.y) };
+    const rounded = { x: vnd(pt.x), y: vnd(pt.y) };
     const startDrag = (kind: PenDrag['kind'], index: number, nodes: PenNode[], inserted?: boolean) => {
-      penDragRef.current = { kind, index, startPt: pt, startScreen: ms, moved: false, initNodes: nodes, inserted };
+      penDragRef.current = { kind, index, startPt: pt, rawStart: getDocPoint(e) ?? pt, startScreen: ms, moved: false, initNodes: nodes, initHoles: penHolesRef.current, inserted };
     };
 
     if (sess) {
@@ -3691,7 +4315,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (d && sess) {
       if (!d.moved && Math.hypot(ms.x - d.startScreen.x, ms.y - d.startScreen.y) < 3) return true;
       d.moved = true;
-      const rounded = { x: rnd(pt.x), y: rnd(pt.y) };
+      const rounded = { x: vnd(pt.x), y: vnd(pt.y) };
       let nodes = d.initNodes;
       if (d.kind === 'create') {
         const n = d.initNodes[d.index];
@@ -3710,20 +4334,37 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         const lcy = (bb.y0 + bb.y1) / 2;
         const fh = d.frame ?? 'move';
         if (fh === 'move') {
-          let dx = Math.round(pt.x - d.startPt.x);
-          let dy = Math.round(pt.y - d.startPt.y);
+          // przenoszenie całej krzywej: punkty krzywej (węzły i środki prostych odcinków) przyciągają się do punktów reszty rysunku
+          const cur = d.rawStart ? getDocPoint(e) ?? pt : pt;
+          const st = d.rawStart ?? d.startPt;
+          let dx = (cur.x - st.x);
+          let dy = (cur.y - st.y);
           if (e.shiftKey) {
             if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
             else dx = 0;
           }
+          if (d.rawStart) {
+            const sn = snapMoveDelta(
+              { pts: pathSnapPoints(d.initNodes, !!sess.closed), skipIds: [engine.vec.editingInfo?.id], ...bboxExtras(d.bbox, d.frameAngle ?? 0) },
+              dx,
+              dy,
+              e.shiftKey && dx === 0,
+              e.shiftKey && dy === 0
+            );
+            dx = sn.dx;
+            dy = sn.dy;
+          }
           nodes = moveAllBy(d.initNodes, dx, dy);
+          if (d.initHoles) penHolesRef.current = d.initHoles.map((r) => moveAllBy(r, dx, dy));
         } else if (fh === 'rotate') {
           const c = toDoc({ x: lcx, y: lcy });
           let ang = Math.atan2(pt.y - c.y, pt.x - c.x) - Math.atan2(d.startPt.y - c.y, d.startPt.x - c.x);
           if (e.shiftKey) ang = Math.round((fa + ang) / (Math.PI / 12)) * (Math.PI / 12) - fa;
           const cs = Math.cos(ang);
           const sn = Math.sin(ang);
-          nodes = mapPenPoints(d.initNodes, (q) => ({ x: c.x + (q.x - c.x) * cs - (q.y - c.y) * sn, y: c.y + (q.x - c.x) * sn + (q.y - c.y) * cs }));
+          const rot = (q: SKPoint) => ({ x: c.x + (q.x - c.x) * cs - (q.y - c.y) * sn, y: c.y + (q.x - c.x) * sn + (q.y - c.y) * cs });
+          nodes = mapPenPoints(d.initNodes, rot);
+          if (d.initHoles) penHolesRef.current = d.initHoles.map((r) => mapPenPoints(r, rot));
           setPen({ ...sess, nodes, frameAngle: fa + ang });
           return true;
         } else {
@@ -3754,14 +4395,16 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           }
           const ax = e.altKey || !horiz ? lcx : west ? bb.x1 : bb.x0;
           const ay = e.altKey || !vert ? lcy : north ? bb.y1 : bb.y0;
-          nodes = mapPenPoints(d.initNodes, (q) => {
+          const scl = (q: SKPoint) => {
             const l = toLocal(q);
             return toDoc({ x: ax + (l.x - ax) * sx, y: ay + (l.y - ay) * sy });
-          });
+          };
+          nodes = mapPenPoints(d.initNodes, scl);
+          if (d.initHoles) penHolesRef.current = d.initHoles.map((r) => mapPenPoints(r, scl));
         }
       } else if (d.kind === 'node') {
-        let dx = Math.round(pt.x - d.startPt.x);
-        let dy = Math.round(pt.y - d.startPt.y);
+        let dx = (pt.x - d.startPt.x);
+        let dy = (pt.y - d.startPt.y);
         if (e.shiftKey) {
           if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
           else dx = 0;
@@ -3783,15 +4426,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     return true;
   };
 
-  /** Kończy przeciąganie; krótkie kliknięcie w zaznaczony węzeł otwiera menu rodzaju węzła. */
+  /** Kończy przeciąganie (menu węzła i obiektu otwiera prawy przycisk: `handleContextMenu`). */
   const penPointerUp = (): boolean => {
     if (activeTool !== 'bezier' || isSamplingPipetteRef.current) return false;
     const d = penDragRef.current;
     penDragRef.current = null;
     const sess = penRef.current;
-    if (d && !d.moved && d.kind === 'node' && !d.inserted && sess && sess.phase === 'editing') {
-      setPenMenu({ index: d.index });
-    }
+    void sess;
+    void d;
     redraw();
     return true;
   };
@@ -3802,9 +4444,67 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   penMenuRef.current = penMenu;
 
   /** Kończy sesję lassa punkt po punkcie i czyści jej stan. */
+  const magOptions = () => ({
+    width: selectionSettings.magWidth ?? 10,
+    contrast: selectionSettings.magContrast ?? 30,
+    // częstotliwość 0..100 → okno obliczeń 300..80 px wokół punktu (mniejsze okno = punkty zakładane gęściej)
+    radius: Math.round(300 - 2.2 * (selectionSettings.magFreq ?? 50)),
+  });
+  /** Nowy punkt zaczepienia (pole liczone od niego); zwraca punkt przyciągnięty do krawędzi. */
+  const magAnchorAt = (p: SKPoint, snap: boolean): SKPoint => {
+    const src = magSrcRef.current;
+    if (!src) return p;
+    let f = new MagneticField(src, p, magOptions());
+    if (snap) {
+      const s = f.snap(p.x, p.y);
+      if (Math.hypot(s.x - f.anchor.x, s.y - f.anchor.y) > 1) f = new MagneticField(src, s, magOptions());
+    }
+    magFieldRef.current = f;
+    setMagLivePath([]);
+    return f.anchor;
+  };
+  /** Dołącza bieżącą ścieżkę do lasso i zakłada kolejny punkt na jej końcu. */
+  const magCommit = (path: SKPoint[]) => {
+    if (path.length < 2) return;
+    const pts = [...lassoPointsRef.current, ...path.slice(1)];
+    setLassoPts(pts);
+    magAnchorsRef.current.push(pts.length);
+    magAnchorAt(path[path.length - 1], false);
+  };
+  /** Ruch kursora: ścieżka od ostatniego punktu do krawędzi pod kursorem; daleko od punktu lasso samo zakłada kolejny. */
+  const magMove = (pt: SKPoint) => {
+    for (let guard = 0; guard < 3; guard++) {
+      const f = magFieldRef.current;
+      if (!f) return;
+      const target = f.contains(pt.x, pt.y) ? f.snap(pt.x, pt.y) : pt;
+      const path = f.contains(target.x, target.y) ? f.pathTo(target.x, target.y) : [];
+      if (path.length === 0) {
+        // kursor wyskoczył poza okno: zatwierdzamy ostatnią dobrą ścieżkę i liczymy dalej od jej końca
+        const last = magLiveRef.current;
+        if (last.length < 2) return;
+        magCommit(last);
+        continue;
+      }
+      if (Math.hypot(target.x - f.anchor.x, target.y - f.anchor.y) > f.radius * 0.8 && path.length > 8) {
+        // zbyt daleko: zatwierdzamy stabilną część ścieżki (ok. 60 % jej długości)
+        let len = 0;
+        for (let i = 1; i < path.length; i++) len += Math.hypot(path[i].x - path[i - 1].x, path[i].y - path[i - 1].y);
+        magCommit(path.slice(0, indexAtLength(path, len * 0.6) + 1));
+        continue;
+      }
+      setMagLivePath(path);
+      return;
+    }
+  };
+
   const lassoEnd = () => {
+    magFieldRef.current = null;
+    magSrcRef.current = null;
+    magAnchorsRef.current = [];
+    setMagLivePath([]);
     lassoMultiRef.current = false;
     lassoPressRef.current = null;
+    lassoStrokesRef.current = [];
     setLassoMultiActive(false);
     setLassoPts([]);
     setIsDrawingSynced(false);
@@ -3832,15 +4532,35 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     },
     cancel: lassoEnd,
     undo: () => {
-      const pts = lassoPointsRef.current.slice(0, -1);
-      if (pts.length === 0) lassoEnd();
-      else setLassoPts(pts);
+      if (selectionSettings.lassoMode === 'magnetic') {
+        const a = magAnchorsRef.current;
+        if (a.length > 1) {
+          a.pop();
+          const pts = lassoPointsRef.current.slice(0, a[a.length - 1]);
+          setLassoPts(pts);
+          magAnchorAt(pts[pts.length - 1], false);
+        } else lassoEnd();
+        return;
+      }
+      // Backspace usuwa całe ostatnie kliknięcie albo pociągnięcie (od wciśnięcia do puszczenia przycisku), a nie jeden punkt
+      const cur = lassoPointsRef.current;
+      const strokes = lassoStrokesRef.current;
+      let keep = cur.length - 1;
+      while (strokes.length) {
+        const start = strokes.pop()!;
+        if (start < cur.length) {
+          keep = start;
+          break;
+        }
+      }
+      if (keep <= 0) lassoEnd();
+      else setLassoPts(cur.slice(0, keep));
     },
   };
 
   // Zmiana narzędzia lub trybu lasso w trakcie sesji zatwierdza ją (od 3 punktów) albo porzuca
   useEffect(() => {
-    if (lassoMultiRef.current && (activeTool !== 'select-lasso' || selectionSettings.lassoMode !== 'polygon')) {
+    if (lassoMultiRef.current && (activeTool !== 'select-lasso' || (selectionSettings.lassoMode !== 'polygon' && selectionSettings.lassoMode !== 'magnetic'))) {
       lassoApiRef.current.finish(false, false);
     }
   }, [activeTool, selectionSettings.lassoMode]);
@@ -3848,6 +4568,18 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   // Szybka regulacja pędzla: Esc lub utrata blokady wskaźnika przez przeglądarkę anuluje zmianę
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Łatka: Esc anuluje trwające liczenie albo zamalowaną, jeszcze nie zatwierdzoną maskę
+      if (e.key === 'Escape' && (patchRunRef.current || (patchStrokeRef.current && isDrawingRef.current))) {
+        e.preventDefault();
+        e.stopPropagation();
+        patchRunRef.current?.run.cancel();
+        if (!patchRunRef.current) {
+          patchStrokeRef.current = null;
+          setIsDrawingSynced(false);
+          setPatchRev((r) => r + 1);
+        }
+        return;
+      }
       if (e.key === 'Escape' && adjustRef.current) {
         e.preventDefault();
         e.stopPropagation();
@@ -3894,7 +4626,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
       const isSelectionTool =
         activeTool === 'select-rect' ||
-        activeTool === 'select-ellipse' ||
         activeTool === 'select-lasso' ||
         activeTool === 'magic-wand';
 
@@ -3962,13 +4693,29 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         }
         if (e.key === 'Backspace' || e.key === 'Delete') {
           e.preventDefault();
-          // Ctrl / Shift + Delete usuwa całą krzywą; sam Delete - zaznaczony (ostatni) węzeł
-          if (e.ctrlKey || e.metaKey || e.shiftKey) deleteWholeCurveRef.current();
+          // Delete usuwa całą krzywą (obiekt), Backspace - zaznaczony (ostatni) węzeł
+          if (e.key === 'Delete') deleteWholeCurveRef.current();
           else penApiRef.current.del();
           return;
         }
       }
+      if (e.key.startsWith('Arrow') && !e.altKey && !e.metaKey && !isInteracting) {
+        // krok: 1 piksel, z Ctrl 10, z Shift 100 (Ctrl+Shift 100)
+        const step = e.shiftKey ? 100 : e.ctrlKey ? 10 : 1;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        if ((dx || dy) && nudgeRef.current(dx, dy)) {
+          e.preventDefault();
+          return;
+        }
+      }
       if ((e.key === 'Delete' || e.key === 'Backspace') && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) {
+        if (activeTextSessionRef.current && !textCaretOnRef.current) {
+          // pole tekstowe zaznaczone za ramkę (bez kursora): Delete usuwa cały obiekt
+          e.preventDefault();
+          deleteWholeCurveRef.current();
+          return;
+        }
         if (deleteVecRef.current()) {
           e.preventDefault();
           return;
@@ -4038,7 +4785,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
       const isSelectionTool =
         activeTool === 'select-rect' ||
-        activeTool === 'select-ellipse' ||
         activeTool === 'select-lasso' ||
         activeTool === 'magic-wand';
 
@@ -4125,8 +4871,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       const container = containerRef.current;
 
       if (oCanvas && container) {
-        const cWidth = container.clientWidth;
-        const cHeight = container.clientHeight;
+        const cWidth = stageSizeRef.current.width || container.clientWidth;
+        const cHeight = stageSizeRef.current.height || container.clientHeight;
 
         // Nakładka pracuje w pikselach urządzenia (jak płótno kafelków), a współrzędne rysowania zostają w pikselach CSS
         const oDpr = window.devicePixelRatio || 1;
@@ -4143,6 +4889,30 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           oCtx.setTransform(1, 0, 0, 1, 0, 0);
           oCtx.clearRect(0, 0, pxW, pxH);
           oCtx.setTransform(pxW / cWidth, 0, 0, pxH / cHeight, 0, 0);
+
+          // Warstwa HUD: elementy w przestrzeni ekranu (plusik, lupa pipety, podpisy regulacji pędzla) przy obróconym/odbitym
+          // widoku rysujemy na osobnym, NIEobracanym płótnie, w miejscu kursora przeliczonym ze sceny na ekran
+          const hudCanvas = hudCanvasRef.current;
+          const hudOn = rotatedRef.current && !!hudCanvas;
+          const hcW = hudOn ? rawSizeRef.current.width : cWidth;
+          const hcH = hudOn ? rawSizeRef.current.height : cHeight;
+          let hCtx: CanvasRenderingContext2D = oCtx;
+          if (hudCanvas && hudOn) {
+            const hpxW = Math.max(1, Math.round(hcW * oDpr));
+            const hpxH = Math.max(1, Math.round(hcH * oDpr));
+            if (hudCanvas.width !== hpxW || hudCanvas.height !== hpxH) {
+              hudCanvas.width = hpxW;
+              hudCanvas.height = hpxH;
+            }
+            const hc2 = hudCanvas.getContext('2d', { desynchronized: true } as CanvasRenderingContext2DSettings);
+            if (hc2) {
+              hc2.setTransform(1, 0, 0, 1, 0, 0);
+              hc2.clearRect(0, 0, hpxW, hpxH);
+              hc2.setTransform(hpxW / hcW, 0, 0, hpxH / hcH, 0, 0);
+              hCtx = hc2;
+            }
+          }
+          const toHud = (x: number, y: number): { x: number; y: number } => (hudOn ? stageToContainer({ x, y }) : { x, y });
 
           // Lewy górny róg dokumentu przyciągnięty do pikseli urządzenia, tak samo jak w płótnie kafelków
           const oLeft = Math.round((cWidth / 2 + panOffset.x - (engine.width * zoom) / 2) * oDpr) / oDpr;
@@ -4280,14 +5050,96 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             oCtx.restore();
           }
 
+          // Osie symetrii (pędzel i gumka): linie przerywane przez środek dokumentu
+          if (sym.mode !== 'off' && (activeTool === 'brush' || activeTool === 'eraser')) {
+            const scx = oLeft + (engine.width / 2) * zoom;
+            const scy = oTop + (engine.height / 2) * zoom;
+            const reach = Math.hypot(engine.width, engine.height) * zoom;
+            const lines: number[] = [];
+            if (sym.mode === 'vertical') lines.push(Math.PI / 2);
+            else if (sym.mode === 'horizontal') lines.push(0);
+            else if (sym.mode === 'both') lines.push(0, Math.PI / 2);
+            else if (sym.mode === 'radial') for (let k = 0; k < sym.axes; k++) lines.push((k * 2 * Math.PI) / sym.axes);
+            else for (let k = 0; k < sym.axes; k++) lines.push((k * Math.PI) / sym.axes);
+            oCtx.save();
+            oCtx.setTransform(oDpr, 0, 0, oDpr, 0, 0);
+            oCtx.lineWidth = 1;
+            oCtx.setLineDash([6, 4]);
+            oCtx.strokeStyle = 'rgba(255, 43, 214, 0.85)';
+            oCtx.beginPath();
+            for (const a of lines) {
+              // promienie (tryb promieniowy) wychodzą ze środka w jedną stronę, osie lustra przechodzą na wylot
+              const full = sym.mode !== 'radial';
+              const x1 = scx + Math.cos(a) * reach, y1 = scy + Math.sin(a) * reach;
+              const x0 = full ? scx - Math.cos(a) * reach : scx, y0 = full ? scy - Math.sin(a) * reach : scy;
+              oCtx.moveTo(x0, y0);
+              oCtx.lineTo(x1, y1);
+            }
+            oCtx.stroke();
+            oCtx.setLineDash([]);
+            oCtx.beginPath();
+            oCtx.arc(scx, scy, 3, 0, Math.PI * 2);
+            oCtx.stroke();
+            oCtx.restore();
+          }
+
           // znacznik przyciągnięcia kursora
           if (snapEnabledRef.current && snapMarkRef.current) {
             oCtx.save();
             oCtx.strokeStyle = '#ff2bd6';
             oCtx.lineWidth = 1.5 / zoom;
             oCtx.beginPath();
-            oCtx.arc(snapMarkRef.current.x, snapMarkRef.current.y, 5 / zoom, 0, Math.PI * 2);
+            const mk = snapMarkRef.current;
+            const r = 5 / zoom;
+            if (mk.kind === 'corner') {
+              oCtx.rect(mk.x - r, mk.y - r, r * 2, r * 2); // narożnik: kwadrat
+            } else if (mk.kind === 'mid') {
+              // środek boku: trójkąt
+              oCtx.moveTo(mk.x, mk.y - r * 1.15);
+              oCtx.lineTo(mk.x + r * 1.15, mk.y + r * 0.85);
+              oCtx.lineTo(mk.x - r * 1.15, mk.y + r * 0.85);
+              oCtx.closePath();
+            } else if (mk.kind === 'center') {
+              // środek obiektu: krzyżyk
+              oCtx.moveTo(mk.x - r, mk.y - r);
+              oCtx.lineTo(mk.x + r, mk.y + r);
+              oCtx.moveTo(mk.x + r, mk.y - r);
+              oCtx.lineTo(mk.x - r, mk.y + r);
+            } else {
+              oCtx.arc(mk.x, mk.y, r, 0, Math.PI * 2); // bok obiektu lub prowadnica: kółko
+            }
             oCtx.stroke();
+            oCtx.restore();
+          }
+
+          // Łatka: zamalowana maska (czerwona nakładka); w czasie liczenia z podpisem postępu
+          if (patchStrokeRef.current && patchStrokeRef.current.pts.length > 0) {
+            const ps = patchStrokeRef.current;
+            oCtx.save();
+            oCtx.lineCap = 'round';
+            oCtx.lineJoin = 'round';
+            oCtx.lineWidth = ps.size;
+            oCtx.strokeStyle = patchRunRef.current ? 'rgba(255, 170, 0, 0.45)' : 'rgba(255, 40, 40, 0.45)';
+            oCtx.beginPath();
+            oCtx.moveTo(ps.pts[0].x, ps.pts[0].y);
+            if (ps.pts.length === 1) oCtx.lineTo(ps.pts[0].x + 0.01, ps.pts[0].y);
+            for (let i = 1; i < ps.pts.length; i++) oCtx.lineTo(ps.pts[i].x, ps.pts[i].y);
+            oCtx.stroke();
+            if (patchRunRef.current) {
+              const pb = patchStrokeBounds(ps, engine.width, engine.height);
+              if (pb) {
+                const label = `Łatka… ${Math.round(patchRunRef.current.progress * 100)}%  (Esc – anuluj)`;
+                oCtx.font = `${12 / zoom}px system-ui, "Segoe UI", sans-serif`;
+                oCtx.textBaseline = 'bottom';
+                const tx = pb.left;
+                const ty = Math.max(14 / zoom, pb.top - 4 / zoom);
+                const tw = oCtx.measureText(label).width;
+                oCtx.fillStyle = 'rgba(30,30,30,0.85)';
+                oCtx.fillRect(tx - 3 / zoom, ty - 15 / zoom, tw + 6 / zoom, 18 / zoom);
+                oCtx.fillStyle = '#ffffff';
+                oCtx.fillText(label, tx, ty);
+              }
+            }
             oCtx.restore();
           }
 
@@ -4340,32 +5192,22 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                 isShiftKeyDown,
                 hasMoved
               );
+              const kind = selectionSettings.selShapeKind ?? 'rect';
               if (r.width > 0 && r.height > 0) {
-                oCtx.fillRect(r.left, r.top, r.width, r.height);
-                oCtx.strokeRect(r.left, r.top, r.width, r.height);
-              }
-            } else if (activeTool === 'select-ellipse') {
-              const hasMoved = dragStartPoint.x !== currentDragPoint.x || dragStartPoint.y !== currentDragPoint.y;
-              const r = engine.selectionManager.calculateConstrainedRect(
-                dragStartPoint,
-                currentDragPoint,
-                selectionSettings,
-                isShiftKeyDown,
-                hasMoved
-              );
-              if (r.width > 0 && r.height > 0) {
-                oCtx.beginPath();
-                oCtx.ellipse(
-                  r.left + r.width / 2,
-                  r.top + r.height / 2,
-                  Math.max(0.5, r.width / 2),
-                  Math.max(0.5, r.height / 2),
-                  0,
-                  0,
-                  Math.PI * 2
-                );
-                oCtx.fill();
-                oCtx.stroke();
+                if (kind === 'rect') {
+                  oCtx.fillRect(r.left, r.top, r.width, r.height);
+                  oCtx.strokeRect(r.left, r.top, r.width, r.height);
+                } else {
+                  // podgląd kształtu: ten sam obrys, który zostanie zaznaczony (elipsa też jako wielokąt o gęstych bokach)
+                  const ring = shapeRing(kind, r.width, r.height, vectorShapeSettings);
+                  const ccx = r.left + r.width / 2;
+                  const ccy = r.top + r.height / 2;
+                  oCtx.beginPath();
+                  ring.forEach(([x, y], i) => (i === 0 ? oCtx.moveTo(ccx + x, ccy + y) : oCtx.lineTo(ccx + x, ccy + y)));
+                  oCtx.closePath();
+                  oCtx.fill();
+                  oCtx.stroke();
+                }
               }
             } else if (activeTool === 'select-lasso' && lassoPoints.length > 0) {
               oCtx.beginPath();
@@ -4373,7 +5215,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               for (let i = 1; i < lassoPoints.length; i++) {
                 oCtx.lineTo(lassoPoints[i].x, lassoPoints[i].y);
               }
-              oCtx.lineTo(currentDragPoint.x, currentDragPoint.y);
+              if (selectionSettings.lassoMode === 'magnetic' && magLive.length > 1) {
+                for (let i = 1; i < magLive.length; i++) oCtx.lineTo(magLive[i].x, magLive[i].y);
+              } else oCtx.lineTo(currentDragPoint.x, currentDragPoint.y);
               oCtx.closePath();
               oCtx.fill();
               oCtx.stroke();
@@ -4402,6 +5246,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
             oCtx.restore();
           }
+
+          if (activeTool === 'ai-select') drawAiOverlay(oCtx, zoom, engine.aiIfExists, aiDragRef.current);
 
           // Uchwyt magicznej różdżki lub wiadra
           const activeHandlePoint =
@@ -4574,7 +5420,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               const cur = lastDocPtRef.current;
               if (cur) {
                 const last = nodes[nN - 1];
-                const c = { x: rnd(cur.x), y: rnd(cur.y) };
+                const c = { x: vnd(cur.x), y: vnd(cur.y) };
                 oCtx.lineWidth = 1 / zoom;
                 oCtx.strokeStyle = 'rgba(168, 85, 247, 0.9)';
                 oCtx.setLineDash([4 / zoom, 3 / zoom]);
@@ -4585,6 +5431,23 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                 oCtx.stroke();
                 oCtx.setLineDash([]);
               }
+            }
+
+            // Tekst wzdłuż ścieżki: ścieżka sama nie jest widoczna, więc pod uchwytami rysujemy cienką linię poglądową
+            if (textPathRef.current && nN > 1) {
+              oCtx.beginPath();
+              for (const sg of penSegments(nodes, closed)) {
+                oCtx.moveTo(sg.a.x, sg.a.y);
+                if (sg.straight) oCtx.lineTo(sg.b.x, sg.b.y);
+                else oCtx.bezierCurveTo(sg.c1.x, sg.c1.y, sg.c2.x, sg.c2.y, sg.b.x, sg.b.y);
+              }
+              oCtx.lineJoin = 'round';
+              oCtx.strokeStyle = 'rgba(0, 0, 0, 0.55)';
+              oCtx.lineWidth = 2.2 / zoom;
+              oCtx.stroke();
+              oCtx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+              oCtx.lineWidth = 1 / zoom;
+              oCtx.stroke();
             }
 
             // Które uchwyty pokazujemy: w trakcie wyklikiwania tylko przy ostatnim węźle, potem przy wszystkich
@@ -4724,7 +5587,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           }
 
           // Interfejs edycji figury na żywo (ramka, 8 uchwytów, obrót, modyfikator)
-          const overlayGeomSess = activeVectorShapeSession ?? activeTextSession;
+          const overlayGeomSess = activeVectorShapeSession ?? (activeVectorBezierSession && textPathRef.current ? null : activeTextSession);
           if (overlayGeomSess) {
             const sess = overlayGeomSess;
             const cos = Math.cos(sess.angle);
@@ -4841,8 +5704,50 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             }
           }
 
+          // Tekst wzdłuż ścieżki: w trakcie edycji treści kursor i zaznaczenie leżą na ścieżce (sama ścieżka jest ukryta),
+          // po wyjściu z edycji treści widać ścieżkę z uchwytami
+          if (activeTextSession && textPathRef.current) {
+            const tp = textPathRef.current;
+            if (textCaretOnRef.current && !activeVectorBezierSession) {
+              const po = textSessionPathObject('ov', undefined, true);
+              const { anchor, focus } = textSelRef.current;
+              const a = Math.min(anchor, focus);
+              const b = Math.max(anchor, focus);
+              if (po && b > a) {
+                oCtx.fillStyle = 'rgba(0, 120, 215, 0.38)';
+                for (const qd of pathSelectionQuads(po, a, b)) {
+                  oCtx.beginPath();
+                  oCtx.moveTo(qd[0].x, qd[0].y);
+                  for (let qi = 1; qi < 4; qi++) oCtx.lineTo(qd[qi].x, qd[qi].y);
+                  oCtx.closePath();
+                  oCtx.fill();
+                }
+              } else if (Math.floor(performance.now() / 530) % 2 === 0) {
+                const c0 = (po ? pathCaret(po, focus) : null) ?? { x: tp.nodes[0].x, y: tp.nodes[0].y, a: 0, fs: textSettings.fontSize };
+                const ux = Math.sin(c0.a);
+                const uy = -Math.cos(c0.a);
+                const x0 = c0.x - ux * c0.fs * 0.25;
+                const y0 = c0.y - uy * c0.fs * 0.25;
+                const x1 = c0.x + ux * c0.fs * 0.85;
+                const y1 = c0.y + uy * c0.fs * 0.85;
+                oCtx.lineCap = 'butt';
+                oCtx.strokeStyle = '#ffffff';
+                oCtx.lineWidth = 3 / zoom;
+                oCtx.beginPath();
+                oCtx.moveTo(x0, y0);
+                oCtx.lineTo(x1, y1);
+                oCtx.stroke();
+                oCtx.strokeStyle = '#000000';
+                oCtx.lineWidth = 1 / zoom;
+                oCtx.beginPath();
+                oCtx.moveTo(x0, y0);
+                oCtx.lineTo(x1, y1);
+                oCtx.stroke();
+              }
+            }
+          }
           // Tekst: zaznaczenie i kursor
-          if (activeTextSession && textLayoutRef.current) {
+          if (activeTextSession && !textPathRef.current && textLayoutRef.current && textCaretOnRef.current) {
             const sess = activeTextSession;
             const lay = textLayoutRef.current;
             const inset = getTextInset(textSettings);
@@ -5089,6 +5994,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               activeTool === 'eraser' ||
               activeTool === 'correction-brush' ||
               activeTool === 'deform' ||
+              activeTool === 'patch' ||
               activeTool === 'color-replace' ||
               activeTool === 'stamp') &&
             !isQuickPipetteActive
@@ -5097,6 +6003,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             const currentSize =
               activeTool === 'stamp'
                 ? stampSettings.size
+                : activeTool === 'patch'
+                ? patchSettings.size
                 : activeTool === 'deform'
                 ? deformSettings.size
                 : activeTool === 'color-replace'
@@ -5109,24 +6017,29 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
             // Okrągły obrys pędzla
             if (brushRadiusScreen >= 1.5) {
+              // pędzel i gumka: obrys końcówki (kształt, zwężenie, kąt); pozostałe narzędzia: okrąg
+              const tipParams = activeTool === 'brush' || activeTool === 'eraser' ? brushSettings.params : undefined;
               oCtx.strokeStyle = 'rgba(0, 0, 0, 0.6)';
               oCtx.lineWidth = 2.5;
-              oCtx.beginPath();
-              oCtx.arc(cx, cy, brushRadiusScreen, 0, Math.PI * 2);
+              tipOutlinePath(oCtx, cx, cy, brushRadiusScreen, tipParams, hoverDirRef.current.angle);
               oCtx.stroke();
 
               oCtx.strokeStyle = '#ffffff';
               oCtx.lineWidth = 1.2;
-              oCtx.beginPath();
-              oCtx.arc(cx, cy, brushRadiusScreen, 0, Math.PI * 2);
+              tipOutlinePath(oCtx, cx, cy, brushRadiusScreen, tipParams, hoverDirRef.current.angle);
               oCtx.stroke();
             }
 
+            const hc = hCtx;
+            const hpt = toHud(cx, cy);
+            hc.save();
             // Szybka regulacja pędzla: podgląd twardości w obrysie oraz podpis z wartościami
             if (adjustHud && adjustRef.current) {
               const cur =
                 activeTool === 'stamp'
                   ? stampSettings
+                  : activeTool === 'patch'
+                  ? { ...patchSettings, spacing: 100 }
                   : activeTool === 'deform'
                   ? deformSettings
                   : activeTool === 'color-replace'
@@ -5136,22 +6049,22 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                   : brushSettings;
               if (brushRadiusScreen >= 3) {
                 const hf = Math.max(0, Math.min(1, cur.hardness / 100));
-                const grad = oCtx.createRadialGradient(cx, cy, 0, cx, cy, brushRadiusScreen);
+                const grad = hc.createRadialGradient(hpt.x, hpt.y, 0, hpt.x, hpt.y, brushRadiusScreen);
                 grad.addColorStop(0, 'rgba(70, 150, 255, 0.40)');
                 grad.addColorStop(hf, 'rgba(70, 150, 255, 0.40)');
                 grad.addColorStop(1, 'rgba(70, 150, 255, 0)');
-                oCtx.fillStyle = grad;
-                oCtx.beginPath();
-                oCtx.arc(cx, cy, brushRadiusScreen, 0, Math.PI * 2);
-                oCtx.fill();
+                hc.fillStyle = grad;
+                hc.beginPath();
+                hc.arc(hpt.x, hpt.y, brushRadiusScreen, 0, Math.PI * 2);
+                hc.fill();
                 if (hf > 0.02 && hf < 0.98) {
-                  oCtx.setLineDash([3, 3]);
-                  oCtx.strokeStyle = 'rgba(255,255,255,0.8)';
-                  oCtx.lineWidth = 1;
-                  oCtx.beginPath();
-                  oCtx.arc(cx, cy, brushRadiusScreen * hf, 0, Math.PI * 2);
-                  oCtx.stroke();
-                  oCtx.setLineDash([]);
+                  hc.setLineDash([3, 3]);
+                  hc.strokeStyle = 'rgba(255,255,255,0.8)';
+                  hc.lineWidth = 1;
+                  hc.beginPath();
+                  hc.arc(hpt.x, hpt.y, brushRadiusScreen * hf, 0, Math.PI * 2);
+                  hc.stroke();
+                  hc.setLineDash([]);
                 }
               }
               const [hp, vp] = axesFor(activeTool, adjustHud.layer);
@@ -5164,29 +6077,29 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               const showStrip = adjustHud.layer === 2;
               const hudW = 196;
               const hudH = rows.length * lineH + 12 + (showStrip ? 26 : 0);
-              let hx = cx - hudW / 2;
+              let hx = hpt.x - hudW / 2;
               // pod obrysem pędzla, a gdy brakuje miejsca, przyklejony do dolnej krawędzi obszaru rysowania
-              let hy = cy + Math.max(brushRadiusScreen, 6) + 16;
-              hy = Math.min(hy, cHeight - hudH - 4);
-              hx = Math.max(4, Math.min(cWidth - hudW - 4, hx));
+              let hy = hpt.y + Math.max(brushRadiusScreen, 6) + 16;
+              hy = Math.min(hy, hcH - hudH - 4);
+              hx = Math.max(4, Math.min(hcW - hudW - 4, hx));
               hy = Math.max(4, hy);
-              oCtx.fillStyle = 'rgba(30, 30, 30, 0.92)';
-              oCtx.strokeStyle = 'rgba(255,255,255,0.18)';
-              oCtx.lineWidth = 1;
-              oCtx.beginPath();
-              oCtx.roundRect(hx, hy, hudW, hudH, 5);
-              oCtx.fill();
-              oCtx.stroke();
-              oCtx.font = '12px system-ui, "Segoe UI", sans-serif';
-              oCtx.textBaseline = 'middle';
+              hc.fillStyle = 'rgba(30, 30, 30, 0.92)';
+              hc.strokeStyle = 'rgba(255,255,255,0.18)';
+              hc.lineWidth = 1;
+              hc.beginPath();
+              hc.roundRect(hx, hy, hudW, hudH, 5);
+              hc.fill();
+              hc.stroke();
+              hc.font = '12px system-ui, "Segoe UI", sans-serif';
+              hc.textBaseline = 'middle';
               rows.forEach((r, i) => {
                 const y = hy + 6 + lineH * i + lineH / 2;
                 const dim = adjustHud.axis !== null && adjustHud.axis !== r.axis;
-                oCtx.fillStyle = dim ? '#777' : '#ffffff';
-                oCtx.textAlign = 'left';
-                oCtx.fillText(`${r.arrow}  ${paramLabel(r.param, activeTool)}`, hx + 10, y);
-                oCtx.textAlign = 'right';
-                oCtx.fillText(formatParam(r.param, valueFor(r.param)), hx + hudW - 10, y);
+                hc.fillStyle = dim ? '#777' : '#ffffff';
+                hc.textAlign = 'left';
+                hc.fillText(`${r.arrow}  ${paramLabel(r.param, activeTool)}`, hx + 10, y);
+                hc.textAlign = 'right';
+                hc.fillText(formatParam(r.param, valueFor(r.param)), hx + hudW - 10, y);
               });
               if (showStrip) {
                 // pasek próbny: kropki w zadanych odstępach i z zadanym kryciem
@@ -5194,39 +6107,39 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
                 const gap = Math.max(1, (d * cur.spacing) / 100);
                 const op = supportsOpacity(activeTool) ? alphaToPct(primaryColor.a) / 100 : 1;
                 const sy = hy + 6 + rows.length * lineH + 12;
-                oCtx.save();
-                oCtx.beginPath();
-                oCtx.rect(hx + 8, sy - 10, hudW - 16, 20);
-                oCtx.clip();
-                oCtx.fillStyle = `rgba(255,255,255,${Math.max(0.06, op * 0.4)})`;
+                hc.save();
+                hc.beginPath();
+                hc.rect(hx + 8, sy - 10, hudW - 16, 20);
+                hc.clip();
+                hc.fillStyle = `rgba(255,255,255,${Math.max(0.06, op * 0.4)})`;
                 for (let x = hx + 14, n = 0; x < hx + hudW - 8 && n < 200; x += gap, n++) {
-                  oCtx.beginPath();
-                  oCtx.arc(x, sy, d / 2, 0, Math.PI * 2);
-                  oCtx.fill();
+                  hc.beginPath();
+                  hc.arc(x, sy, d / 2, 0, Math.PI * 2);
+                  hc.fill();
                 }
-                oCtx.restore();
+                hc.restore();
               }
-              oCtx.textAlign = 'start';
-              oCtx.textBaseline = 'alphabetic';
+              hc.textAlign = 'start';
+              hc.textBaseline = 'alphabetic';
             }
 
             // Standardowy, idealnie ostry czarny plusik 1px z białym obramowaniem 1px w centrum kursora
             // piksel-art w całkowitej wielokrotności pikseli urządzenia: ostry przy każdym devicePixelRatio
             const pk = Math.max(1, Math.round(oDpr));
-            oCtx.setTransform(pk, 0, 0, pk, 0, 0);
-            const ix = Math.round((cx * oDpr) / pk);
-            const iy = Math.round((cy * oDpr) / pk);
+            hc.setTransform(pk, 0, 0, pk, 0, 0);
+            const ix = Math.round((hpt.x * oDpr) / pk);
+            const iy = Math.round((hpt.y * oDpr) / pk);
             const arm = 4; // długość ramienia w px (łączna rozpiętość 9px)
 
             // 1. Białe obramowanie 1px (podkład)
-            oCtx.fillStyle = '#ffffff';
-            oCtx.fillRect(ix - arm - 1, iy - 1, arm * 2 + 3, 3);
-            oCtx.fillRect(ix - 1, iy - arm - 1, 3, arm * 2 + 3);
+            hc.fillStyle = '#ffffff';
+            hc.fillRect(ix - arm - 1, iy - 1, arm * 2 + 3, 3);
+            hc.fillRect(ix - 1, iy - arm - 1, 3, arm * 2 + 3);
 
             // 2. Czarny plusik 1px w środku
-            oCtx.fillStyle = '#000000';
-            oCtx.fillRect(ix - arm, iy, arm * 2 + 1, 1);
-            oCtx.fillRect(ix, iy - arm, 1, arm * 2 + 1);
+            hc.fillStyle = '#000000';
+            hc.fillRect(ix - arm, iy, arm * 2 + 1, 1);
+            hc.fillRect(ix, iy - arm, 1, arm * 2 + 1);
 
             // Jeśli przytrzymujemy Ctrl w narzędziu pieczątki: dodaj obok małą kotwicę w czarno-białym kwadraciku
             if (activeTool === 'stamp' && isCtrlKeyDown) {
@@ -5236,46 +6149,46 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               const bh = 13;
 
               // Czarno-biały kwadracik (podkład biały z czarną ramką)
-              oCtx.fillStyle = '#ffffff';
-              oCtx.fillRect(bx, by, bw, bh);
-              oCtx.strokeStyle = '#000000';
-              oCtx.lineWidth = 1;
-              oCtx.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
+              hc.fillStyle = '#ffffff';
+              hc.fillRect(bx, by, bw, bh);
+              hc.strokeStyle = '#000000';
+              hc.lineWidth = 1;
+              hc.strokeRect(bx + 0.5, by + 0.5, bw - 1, bh - 1);
 
               // Mała czarna kotwica w środku
-              oCtx.strokeStyle = '#000000';
-              oCtx.fillStyle = '#000000';
-              oCtx.lineWidth = 1;
+              hc.strokeStyle = '#000000';
+              hc.fillStyle = '#000000';
+              hc.lineWidth = 1;
 
               // 1. Górne kółko kotwicy
               const acx = bx + 6.5;
-              oCtx.beginPath();
-              oCtx.arc(acx, by + 3.5, 1.2, 0, Math.PI * 2);
-              oCtx.stroke();
+              hc.beginPath();
+              hc.arc(acx, by + 3.5, 1.2, 0, Math.PI * 2);
+              hc.stroke();
 
               // 2. Pionowy trzon
-              oCtx.fillRect(bx + 6, by + 4, 1, 5);
+              hc.fillRect(bx + 6, by + 4, 1, 5);
 
               // 3. Pozioma belka
-              oCtx.fillRect(bx + 4, by + 5, 5, 1);
+              hc.fillRect(bx + 4, by + 5, 5, 1);
 
               // 4. Dolny łuk kotwicy
-              oCtx.beginPath();
-              oCtx.arc(acx, by + 8, 3, 0.15 * Math.PI, 0.85 * Math.PI);
-              oCtx.stroke();
+              hc.beginPath();
+              hc.arc(acx, by + 8, 3, 0.15 * Math.PI, 0.85 * Math.PI);
+              hc.stroke();
 
               // 5. Zadzior / groty łuku
-              oCtx.fillRect(bx + 3, by + 7.5, 1, 1);
-              oCtx.fillRect(bx + 9, by + 7.5, 1, 1);
+              hc.fillRect(bx + 3, by + 7.5, 1, 1);
+              hc.fillRect(bx + 9, by + 7.5, 1, 1);
             }
 
+            hc.restore();
             oCtx.restore();
           }
 
           // Kursor i modyfikator dla narzędzi zaznaczania (w przestrzeni ekranu)
           const isSelectionTool =
             activeTool === 'select-rect' ||
-            activeTool === 'select-ellipse' ||
             activeTool === 'select-lasso' ||
             activeTool === 'magic-wand';
 
@@ -5293,25 +6206,27 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           // plusik tylko wtedy, gdy systemowy kursor jest ukryty (przy uchwytach działają kursory zmiany rozmiaru itd.)
           if (cursorPosRef.current && isPlusTool && cursorStyleRef.current === 'none') {
             const { x: cx, y: cy } = cursorPosRef.current;
-            oCtx.save();
+            const hc = hCtx;
+            const hpt = toHud(cx, cy);
+            hc.save();
 
             // Rysujemy identyczny plusik jak dla pędzla
             // piksel-art w całkowitej wielokrotności pikseli urządzenia: ostry przy każdym devicePixelRatio
             const pk = Math.max(1, Math.round(oDpr));
-            oCtx.setTransform(pk, 0, 0, pk, 0, 0);
-            const ix = Math.round((cx * oDpr) / pk);
-            const iy = Math.round((cy * oDpr) / pk);
+            hc.setTransform(pk, 0, 0, pk, 0, 0);
+            const ix = Math.round((hpt.x * oDpr) / pk);
+            const iy = Math.round((hpt.y * oDpr) / pk);
             const arm = 4; // długość ramienia w px (rozpiętość 9px)
 
             // 1. Białe obramowanie 1px (podkład)
-            oCtx.fillStyle = '#ffffff';
-            oCtx.fillRect(ix - arm - 1, iy - 1, arm * 2 + 3, 3);
-            oCtx.fillRect(ix - 1, iy - arm - 1, 3, arm * 2 + 3);
+            hc.fillStyle = '#ffffff';
+            hc.fillRect(ix - arm - 1, iy - 1, arm * 2 + 3, 3);
+            hc.fillRect(ix - 1, iy - arm - 1, 3, arm * 2 + 3);
 
             // 2. Czarny plusik 1px w środku
-            oCtx.fillStyle = '#000000';
-            oCtx.fillRect(ix - arm, iy, arm * 2 + 1, 1);
-            oCtx.fillRect(ix, iy - arm, 1, arm * 2 + 1);
+            hc.fillStyle = '#000000';
+            hc.fillRect(ix - arm, iy, arm * 2 + 1, 1);
+            hc.fillRect(ix, iy - arm, 1, arm * 2 + 1);
 
             // 3. Rysujemy modyfikator obok plusika (+ / - / ∩ / X)
             const mode = selectionSettings.mode;
@@ -5328,53 +6243,55 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               const size = 9; // 9x9 pixels
 
               // 1. Biały kwadracik (podkład)
-              oCtx.fillStyle = '#ffffff';
-              oCtx.fillRect(bx, by, size, size);
+              hc.fillStyle = '#ffffff';
+              hc.fillRect(bx, by, size, size);
 
               // 2. Czarna ramka 1px wokół kwadracika
-              oCtx.strokeStyle = '#000000';
-              oCtx.lineWidth = 1;
-              oCtx.strokeRect(bx + 0.5, by + 0.5, size - 1, size - 1);
+              hc.strokeStyle = '#000000';
+              hc.lineWidth = 1;
+              hc.strokeRect(bx + 0.5, by + 0.5, size - 1, size - 1);
 
               // 3. Czarny pixel-art symbol wewnątrz kwadracika (absolutnie ostry, 0% rozmycia)
-              oCtx.fillStyle = '#000000';
+              hc.fillStyle = '#000000';
 
               if (badge === '+') {
                 // Pionowa kreska: szerokość 1px, wysokość 5px
-                oCtx.fillRect(bx + 4, by + 2, 1, 5);
+                hc.fillRect(bx + 4, by + 2, 1, 5);
                 // Pozioma kreska: szerokość 5px, wysokość 1px
-                oCtx.fillRect(bx + 2, by + 4, 5, 1);
+                hc.fillRect(bx + 2, by + 4, 5, 1);
               } else if (badge === '-') {
                 // Pozioma kreska: szerokość 5px, wysokość 1px
-                oCtx.fillRect(bx + 2, by + 4, 5, 1);
+                hc.fillRect(bx + 2, by + 4, 5, 1);
               } else if (badge === '∩') {
                 // Kształt przecięcia (∩) o szerokości 5px i wysokości 5px
-                oCtx.fillRect(bx + 2, by + 4, 1, 3); // Lewa nóżka
-                oCtx.fillRect(bx + 6, by + 4, 1, 3); // Prawa nóżka
-                oCtx.fillRect(bx + 3, by + 2, 3, 1); // Górna pozioma
-                oCtx.fillRect(bx + 2, by + 3, 1, 1); // Łącznik lewy
-                oCtx.fillRect(bx + 6, by + 3, 1, 1); // Łącznik praw
+                hc.fillRect(bx + 2, by + 4, 1, 3); // Lewa nóżka
+                hc.fillRect(bx + 6, by + 4, 1, 3); // Prawa nóżka
+                hc.fillRect(bx + 3, by + 2, 3, 1); // Górna pozioma
+                hc.fillRect(bx + 2, by + 3, 1, 1); // Łącznik lewy
+                hc.fillRect(bx + 6, by + 3, 1, 1); // Łącznik praw
               } else if (badge === 'X') {
                 // Kształt odwrócenia (X) o wielkości 5x5 px
-                oCtx.fillRect(bx + 2, by + 2, 1, 1);
-                oCtx.fillRect(bx + 6, by + 2, 1, 1);
-                oCtx.fillRect(bx + 3, by + 3, 1, 1);
-                oCtx.fillRect(bx + 5, by + 3, 1, 1);
-                oCtx.fillRect(bx + 4, by + 4, 1, 1);
-                oCtx.fillRect(bx + 3, by + 5, 1, 1);
-                oCtx.fillRect(bx + 5, by + 5, 1, 1);
-                oCtx.fillRect(bx + 2, by + 6, 1, 1);
-                oCtx.fillRect(bx + 6, by + 6, 1, 1);
+                hc.fillRect(bx + 2, by + 2, 1, 1);
+                hc.fillRect(bx + 6, by + 2, 1, 1);
+                hc.fillRect(bx + 3, by + 3, 1, 1);
+                hc.fillRect(bx + 5, by + 3, 1, 1);
+                hc.fillRect(bx + 4, by + 4, 1, 1);
+                hc.fillRect(bx + 3, by + 5, 1, 1);
+                hc.fillRect(bx + 5, by + 5, 1, 1);
+                hc.fillRect(bx + 2, by + 6, 1, 1);
+                hc.fillRect(bx + 6, by + 6, 1, 1);
               }
             }
 
-            oCtx.restore();
+            hc.restore();
           }
 
           // Interaktywna lupa dla pipety i szybkiej pipety (w przestrzeni ekranu)
           const isPipetteTool = activeTool === 'pipette' || isQuickPipetteActive;
           if (isPipetteTool && cursorPosRef.current) {
             const { x: cx, y: cy } = cursorPosRef.current;
+            const hc = hCtx;
+            const hpt = toHud(cx, cy);
             const showLoupe = pipetteSettings?.showLoupe ?? true;
             const docX = (cx - screenCenterX) / zoom + engine.width / 2;
             const docY = (cy - screenCenterY) / zoom + engine.height / 2;
@@ -5389,132 +6306,142 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               const boxSize = 19;
               const loupeCanvas = engine.getLoupeSampleCanvas(docX, docY, boxSize, sampleSrc);
 
-              oCtx.save();
+              hc.save();
               // Cień zewnętrzny lupy
-              oCtx.shadowColor = 'rgba(0, 0, 0, 0.45)';
-              oCtx.shadowBlur = 12;
-              oCtx.shadowOffsetX = 0;
-              oCtx.shadowOffsetY = 4;
+              hc.shadowColor = 'rgba(0, 0, 0, 0.45)';
+              hc.shadowBlur = 12;
+              hc.shadowOffsetX = 0;
+              hc.shadowOffsetY = 4;
 
               // Okrągły klip powiększenia
-              oCtx.beginPath();
-              oCtx.arc(cx, cy, loupeRadius, 0, Math.PI * 2);
-              oCtx.fillStyle = '#1e1e1e';
-              oCtx.fill();
+              hc.beginPath();
+              hc.arc(hpt.x, hpt.y, loupeRadius, 0, Math.PI * 2);
+              hc.fillStyle = '#1e1e1e';
+              hc.fill();
 
-              oCtx.save();
-              oCtx.clip();
+              hc.save();
+              hc.clip();
 
+              // przy obróconym/odbitym widoku wycinek pikseli obracamy jak widok (reszta lupy: tekst, obwódka zostaje prosto)
+              hc.save();
+              if (hudOn) {
+                hc.translate(hpt.x, hpt.y);
+                hc.rotate((viewRotRef.current.angle * Math.PI) / 180);
+                if (viewRotRef.current.flip) hc.scale(-1, 1);
+                hc.translate(-hpt.x, -hpt.y);
+              }
               // Rysujemy powiększony wycinek pikseli (pixelated)
-              oCtx.imageSmoothingEnabled = false;
-              oCtx.drawImage(
+              hc.imageSmoothingEnabled = false;
+              hc.drawImage(
                 loupeCanvas,
-                cx - loupeRadius,
-                cy - loupeRadius,
+                hpt.x - loupeRadius,
+                hpt.y - loupeRadius,
                 loupeRadius * 2,
                 loupeRadius * 2
               );
 
               // Siatka pikseli
               const pixelStep = (loupeRadius * 2) / boxSize;
-              oCtx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
-              oCtx.lineWidth = 0.5;
+              hc.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+              hc.lineWidth = 0.5;
               for (let step = 0; step <= boxSize; step++) {
-                const gx = cx - loupeRadius + step * pixelStep;
-                const gy = cy - loupeRadius + step * pixelStep;
-                oCtx.beginPath();
-                oCtx.moveTo(gx, cy - loupeRadius);
-                oCtx.lineTo(gx, cy + loupeRadius);
-                oCtx.stroke();
-                oCtx.beginPath();
-                oCtx.moveTo(cx - loupeRadius, gy);
-                oCtx.lineTo(cx + loupeRadius, gy);
-                oCtx.stroke();
+                const gx = hpt.x - loupeRadius + step * pixelStep;
+                const gy = hpt.y - loupeRadius + step * pixelStep;
+                hc.beginPath();
+                hc.moveTo(gx, hpt.y - loupeRadius);
+                hc.lineTo(gx, hpt.y + loupeRadius);
+                hc.stroke();
+                hc.beginPath();
+                hc.moveTo(hpt.x - loupeRadius, gy);
+                hc.lineTo(hpt.x + loupeRadius, gy);
+                hc.stroke();
               }
+
+              hc.restore();
 
               // Dolny wąski panel z próbnikiem koloru i wartością HEX (przesunięty niżej)
               const h = loupeRadius * 0.48; // Linia podziału na wysokości 48% promienia poniżej środka
               const startAngle = Math.asin(h / loupeRadius);
               const endAngle = Math.PI - startAngle;
 
-              oCtx.beginPath();
-              oCtx.arc(cx, cy, loupeRadius, startAngle, endAngle, false);
-              oCtx.closePath();
-              oCtx.fillStyle = `rgba(${pickedColor.r}, ${pickedColor.g}, ${pickedColor.b}, ${pickedColor.a / 255})`;
-              oCtx.fill();
-              oCtx.strokeStyle = '#ffffff';
-              oCtx.lineWidth = 1.5;
-              oCtx.stroke();
+              hc.beginPath();
+              hc.arc(hpt.x, hpt.y, loupeRadius, startAngle, endAngle, false);
+              hc.closePath();
+              hc.fillStyle = `rgba(${pickedColor.r}, ${pickedColor.g}, ${pickedColor.b}, ${pickedColor.a / 255})`;
+              hc.fill();
+              hc.strokeStyle = '#ffffff';
+              hc.lineWidth = 1.5;
+              hc.stroke();
 
               const hex = `#${((1 << 24) + (pickedColor.r << 16) + (pickedColor.g << 8) + pickedColor.b).toString(16).slice(1).toUpperCase()}`;
-              oCtx.font = 'bold 9px monospace';
-              oCtx.textAlign = 'center';
-              oCtx.textBaseline = 'middle';
-              oCtx.strokeStyle = '#000000';
-              oCtx.lineWidth = 2.5;
+              hc.font = 'bold 9px monospace';
+              hc.textAlign = 'center';
+              hc.textBaseline = 'middle';
+              hc.strokeStyle = '#000000';
+              hc.lineWidth = 2.5;
 
               // Precyzyjne centrowanie tekstu wewnątrz wąskiego dolnego segmentu
-              const textY = cy + (loupeRadius + h) / 2;
-              oCtx.strokeText(hex, cx, textY);
-              oCtx.fillStyle = '#ffffff';
-              oCtx.fillText(hex, cx, textY);
+              const textY = hpt.y + (loupeRadius + h) / 2;
+              hc.strokeText(hex, hpt.x, textY);
+              hc.fillStyle = '#ffffff';
+              hc.fillText(hex, hpt.x, textY);
 
-              oCtx.restore(); // koniec clip
+              hc.restore(); // koniec clip
 
               // Zewnętrzny podwójny pierścień obwódki lupy
-              oCtx.shadowColor = 'transparent';
-              oCtx.strokeStyle = '#000000';
-              oCtx.lineWidth = 3;
-              oCtx.beginPath();
-              oCtx.arc(cx, cy, loupeRadius, 0, Math.PI * 2);
-              oCtx.stroke();
+              hc.shadowColor = 'transparent';
+              hc.strokeStyle = '#000000';
+              hc.lineWidth = 3;
+              hc.beginPath();
+              hc.arc(hpt.x, hpt.y, loupeRadius, 0, Math.PI * 2);
+              hc.stroke();
 
-              oCtx.strokeStyle = '#ffffff';
-              oCtx.lineWidth = 1.5;
-              oCtx.beginPath();
-              oCtx.arc(cx, cy, loupeRadius, 0, Math.PI * 2);
-              oCtx.stroke();
+              hc.strokeStyle = '#ffffff';
+              hc.lineWidth = 1.5;
+              hc.beginPath();
+              hc.arc(hpt.x, hpt.y, loupeRadius, 0, Math.PI * 2);
+              hc.stroke();
 
               // Idealnie ostry celownik środkowy wewnątrz lupy (dopasowany do siatki pikseli za pomocą fillRect)
               // piksel-art w całkowitej wielokrotności pikseli urządzenia: ostry przy każdym devicePixelRatio
               const pk = Math.max(1, Math.round(oDpr));
-              oCtx.setTransform(pk, 0, 0, pk, 0, 0);
-              const ix = Math.round((cx * oDpr) / pk);
-              const iy = Math.round((cy * oDpr) / pk);
+              hc.setTransform(pk, 0, 0, pk, 0, 0);
+              const ix = Math.round((hpt.x * oDpr) / pk);
+              const iy = Math.round((hpt.y * oDpr) / pk);
               const pArm = 4;
 
               // 1. Białe obramowanie 1px (podkład pod spodem)
-              oCtx.fillStyle = '#ffffff';
-              oCtx.fillRect(ix - pArm - 1, iy - 1, pArm * 2 + 3, 3);
-              oCtx.fillRect(ix - 1, iy - pArm - 1, 3, pArm * 2 + 3);
+              hc.fillStyle = '#ffffff';
+              hc.fillRect(ix - pArm - 1, iy - 1, pArm * 2 + 3, 3);
+              hc.fillRect(ix - 1, iy - pArm - 1, 3, pArm * 2 + 3);
 
               // 2. Czarny plusik 1px w środku
-              oCtx.fillStyle = '#000000';
-              oCtx.fillRect(ix - pArm, iy, pArm * 2 + 1, 1);
-              oCtx.fillRect(ix, iy - pArm, 1, pArm * 2 + 1);
+              hc.fillStyle = '#000000';
+              hc.fillRect(ix - pArm, iy, pArm * 2 + 1, 1);
+              hc.fillRect(ix, iy - pArm, 1, pArm * 2 + 1);
 
-              oCtx.restore();
+              hc.restore();
             } else {
               // Samodzielny ostry celownik, gdy lupa jest wyłączona lub poza płótnem
-              oCtx.save();
+              hc.save();
               // piksel-art w całkowitej wielokrotności pikseli urządzenia: ostry przy każdym devicePixelRatio
               const pk = Math.max(1, Math.round(oDpr));
-              oCtx.setTransform(pk, 0, 0, pk, 0, 0);
-              const ix = Math.round((cx * oDpr) / pk);
-              const iy = Math.round((cy * oDpr) / pk);
+              hc.setTransform(pk, 0, 0, pk, 0, 0);
+              const ix = Math.round((hpt.x * oDpr) / pk);
+              const iy = Math.round((hpt.y * oDpr) / pk);
               const pArm = 4;
 
               // 1. Białe obramowanie 1px
-              oCtx.fillStyle = '#ffffff';
-              oCtx.fillRect(ix - pArm - 1, iy - 1, pArm * 2 + 3, 3);
-              oCtx.fillRect(ix - 1, iy - pArm - 1, 3, pArm * 2 + 3);
+              hc.fillStyle = '#ffffff';
+              hc.fillRect(ix - pArm - 1, iy - 1, pArm * 2 + 3, 3);
+              hc.fillRect(ix - 1, iy - pArm - 1, 3, pArm * 2 + 3);
 
               // 2. Czarny plusik 1px w środku
-              oCtx.fillStyle = '#000000';
-              oCtx.fillRect(ix - pArm, iy, pArm * 2 + 1, 1);
-              oCtx.fillRect(ix, iy - pArm, 1, pArm * 2 + 1);
+              hc.fillStyle = '#000000';
+              hc.fillRect(ix - pArm, iy, pArm * 2 + 1, 1);
+              hc.fillRect(ix, iy - pArm, 1, pArm * 2 + 1);
 
-              oCtx.restore();
+              hc.restore();
             }
           }
         }
@@ -5529,15 +6456,19 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     engine,
     zoom,
     panOffset,
+    sym.mode,
+    sym.axes,
     isDrawing,
     dragStartPoint,
     currentDragPoint,
     lassoPoints,
+    magLive,
     activeTool,
     isTransformTool,
     selectionSettings,
     pipetteSettings,
     brushSettings.size,
+    brushSettings.params,
     cursorInside,
     isAltKeyDown,
     brushSettings.hardness,
@@ -5553,6 +6484,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     adjustHud,
     correctionBrushSettings.size,
     deformSettings.size,
+    patchSettings.size,
+    patchRev,
     colorReplaceSettings.size,
     stampSettings.size,
     externalStampBasePoint,
@@ -5592,9 +6525,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
     if (!containerRef.current) return;
 
-    const rect = containerRef.current.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left - rect.width / 2;
-    const mouseY = e.clientY - rect.top - rect.height / 2;
+    const wsp = clientToStage(e.clientX, e.clientY);
+    const mouseX = wsp.x - stageSizeRef.current.width / 2;
+    const mouseY = wsp.y - stageSizeRef.current.height / 2;
 
     const docX = (mouseX - panOffset.x) / zoom;
     const docY = (mouseY - panOffset.y) / zoom;
@@ -5602,7 +6535,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     const cfgW = settings.get();
     // Tryb „przewijanie”: kółko przesuwa obraz (Shift: poziomo), a zoom daje Ctrl
     if (cfgW.wheelMode === 'scroll' && !e.ctrlKey && !e.metaKey) {
-      onUpdatePan({ x: panOffset.x - (e.shiftKey ? e.deltaY || e.deltaX : e.deltaX), y: panOffset.y - (e.shiftKey ? 0 : e.deltaY) });
+      const wd = clientDeltaToStage(e.shiftKey ? e.deltaY || e.deltaX : e.deltaX, e.shiftKey ? 0 : e.deltaY);
+      onUpdatePan({ x: panOffset.x - wd.x, y: panOffset.y - wd.y });
       return;
     }
     const wz = cfgW.wheelZoomStep / 100;
@@ -5690,7 +6624,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   const getModifiedSelectionSettings = (e: React.PointerEvent) => {
     const isSelectionTool =
       activeTool === 'select-rect' ||
-      activeTool === 'select-ellipse' ||
       activeTool === 'select-lasso' ||
       activeTool === 'magic-wand';
 
@@ -5739,6 +6672,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       case 'path':
         onChangeLineAndCurveSettings?.(o.settings);
         penFreehandSessionRef.current = !!o.freehand;
+        penHolesRef.current = o.holes?.map(cloneNodes);
         setPen({ nodes: cloneNodes(o.nodes), closed: o.closed, phase: 'editing', selected: 0 });
         break;
       case 'smart':
@@ -5771,16 +6705,26 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         textOpenedExistingRef.current = true;
         textRtRef.current = vectorRichText(o);
         textPendingStyleRef.current = { ...o.fallback };
-        onSyncTextSettings?.(o.settings);
+        let frame = { center: { ...o.center }, width: o.width, height: o.height, angle: o.angle };
+        if (o.path) {
+          // tekst wzdłuż ścieżki: zwykła edycja treści; ramka obejmuje ścieżkę, a ścieżka ukazuje się po wyjściu z edycji treści
+          textPathRef.current = cloneTextPath(o.path);
+          const cb = penCurveBounds(o.path.nodes, o.path.closed);
+          if (cb) frame = { center: { x: (cb.x0 + cb.x1) / 2, y: (cb.y0 + cb.y1) / 2 }, width: Math.max(1, cb.x1 - cb.x0), height: Math.max(1, cb.y1 - cb.y0), angle: 0 };
+          pathFrameRef.current = { center: { ...frame.center }, width: frame.width, height: frame.height, angle: 0 };
+          onSyncTextSettings?.({ ...o.settings, pathOffset: o.path.offset, pathGap: o.path.gap });
+        } else {
+          onSyncTextSettings?.(o.settings);
+        }
         setActiveTextSession({
-          center: { ...o.center },
-          width: o.width,
-          height: o.height,
-          angle: o.angle,
-          pivot: { ...o.center },
+          center: { ...frame.center },
+          width: frame.width,
+          height: frame.height,
+          angle: frame.angle,
+          pivot: { ...frame.center },
           flipX: false,
           flipY: false,
-          autoHeight: o.autoHeight,
+          autoHeight: o.path ? false : o.autoHeight,
         });
         const n = textRtRef.current.length;
         setTextSelection(n, n);
@@ -5844,15 +6788,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   /** Usuwa zaznaczone obiekty (klawisz Delete): także obiekt otwarty do edycji (linia / kształt). */
   const deleteSelectedVectorObjects = (): boolean => {
     const layer = engine.getActiveLayer();
-    if (!layer || !layer.vectorTarget || activeToolProp !== 'vector-select') return false;
+    if (!layer || !layer.vectorTarget) return false;
+    // w sesji tekstu i w narzędziu Krzywa Delete należy do edycji (znaki, węzły)
+    if (activeTextSession || (activeVectorBezierSession && activeToolProp === 'bezier')) return false;
     const ids = engine.vec.selectedIds(layer);
-    if (ids.length === 0) return false;
-    if (isAnyVectorSessionActive) {
-      // w sesji tekstu i krzywej Delete należy do edycji (znaki, węzły)
-      if (activeTextSession || activeVectorBezierSession) return false;
-      cancelActiveVectorSession();
-    }
-    engine.vec.deleteObjects(engine.layers.indexOf(layer), ids);
+    // świeżo narysowany obiekt (sesja jeszcze nie w warstwie) Delete po prostu odrzuca, w każdym narzędziu
+    if (ids.length === 0 && !isAnyVectorSessionActive) return false;
+    if (isAnyVectorSessionActive) cancelActiveVectorSession();
+    if (ids.length > 0) engine.vec.deleteObjects(engine.layers.indexOf(layer), ids);
     notifyVecSelection();
     return true;
   };
@@ -5875,6 +6818,61 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   // klawiatura działa na domknięciu z efektu: funkcje zależne od bieżącego stanu wołamy przez ref
   const deleteVecRef = useRef<() => boolean>(() => false);
   deleteVecRef.current = deleteSelectedVectorObjects;
+  /**
+   * Strzałki przesuwają zaznaczenie, przekształcaną zawartość i edytowany obiekt (linię, kształt, krzywą, tekst, obiekt
+   * inteligentny albo zaznaczone obiekty wektorowe). Zwraca true, gdy coś przesunięto.
+   */
+  const nudgeSelection = (dx: number, dy: number): boolean => {
+    if (activeVectorLineSession) {
+      const s = activeVectorLineSession;
+      setActiveVectorLineSession({ p0: { x: s.p0.x + dx, y: s.p0.y + dy }, p1: { x: s.p1.x + dx, y: s.p1.y + dy } });
+      return true;
+    }
+    if (activeVectorShapeSession) {
+      setActiveVectorShapeSession((prev) => (prev ? { ...prev, center: { x: prev.center.x + dx, y: prev.center.y + dy }, pivot: { x: prev.pivot.x + dx, y: prev.pivot.y + dy } } : prev));
+      redraw();
+      return true;
+    }
+    if (activeTextSession) {
+      setActiveTextSession((prev) => (prev ? { ...prev, center: { x: prev.center.x + dx, y: prev.center.y + dy }, pivot: { x: prev.pivot.x + dx, y: prev.pivot.y + dy } } : prev));
+      redraw();
+      return true;
+    }
+    const pen = penRef.current;
+    if (pen && pen.nodes.length > 0) {
+      const mv = (q: SKPoint | null) => (q ? { x: q.x + dx, y: q.y + dy } : null);
+      setPen({ ...pen, nodes: pen.nodes.map((n) => ({ x: n.x + dx, y: n.y + dy, hin: mv(n.hin), hout: mv(n.hout) })) });
+      return true;
+    }
+    if (isTransformTool) {
+      if (engine.perspectiveActive) {
+        const q = engine.getPerspectiveQuad();
+        if (!q) return false;
+        if (engine.setPerspectiveQuad(q.map((p) => ({ x: p.x + dx, y: p.y + dy })) as Quad)) onCanvasModified();
+        return true;
+      }
+      const st = engine.selectionManager.transformState;
+      if (!st) return false;
+      engine.selectionManager.updateTransformSelection({ pos: { x: st.pos.x + dx, y: st.pos.y + dy }, pivot: { x: st.pivot.x + dx, y: st.pivot.y + dy } });
+      onCanvasModified();
+      return true;
+    }
+    if (activeToolProp === 'vector-select') {
+      const layer = engine.getActiveLayer();
+      if (!layer || !layer.vectorTarget || layer.locked) return false;
+      const ids = engine.vec.selectedIds(layer);
+      if (ids.length === 0) return false;
+      if (!engine.vec.beginGroupMove(engine.layers.indexOf(layer), ids)) return false;
+      engine.vec.groupMoveTo(dx, dy);
+      engine.vec.endGroupMove();
+      notifyVecSelection();
+      onCanvasModified();
+      return true;
+    }
+    return false;
+  };
+  const nudgeRef = useRef(nudgeSelection);
+  nudgeRef.current = nudgeSelection;
   const notifyVecRef = useRef<() => void>(() => {});
   notifyVecRef.current = notifyVecSelection;
 
@@ -5886,7 +6884,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     const raw = getDocPoint(e) ?? pt;
     if (o.kind === 'line') {
       setActiveVectorHandleSynced('move');
-      vectorDragStartPtRef.current = pt;
+      vectorDragStartPtRef.current = raw;
       vectorInitialSessionStateRef.current = { p0: { ...o.p0 }, p1: { ...o.p1 } };
     } else if (o.kind === 'shape' || o.kind === 'smart') {
       setActiveVectorHandleSynced('move');
@@ -5900,6 +6898,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         flipX: o.flipX,
         flipY: o.flipY,
         settings: { ...o.settings },
+      };
+    } else if (o.kind === 'text' && o.path) {
+      // tekst wzdłuż ścieżki: przeciąganie niezaznaczonego obiektu = edytor krzywej + przesuwanie ramki
+      textCaretOnRef.current = false;
+      textInputRef.current?.blur();
+      const ns: ActiveVectorBezierSession = { nodes: cloneNodes(o.path.nodes), closed: o.path.closed, phase: 'editing', selected: -1 };
+      setPen(ns);
+      const gm = penFrameGeom(ns);
+      penDragRef.current = {
+        kind: 'frame', index: -1, startPt: pt, rawStart: raw, startScreen: penScreenPos(e), moved: false,
+        initNodes: ns.nodes, initHoles: penHolesRef.current, frame: 'move', bbox: gm?.bbox, frameAngle: gm?.a ?? 0,
       };
     } else if (o.kind === 'text') {
       setActiveVectorHandleSynced('move');
@@ -5923,9 +6932,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           kind: 'frame',
           index: -1,
           startPt: pt,
+          rawStart: raw,
           startScreen: penScreenPos(e),
           moved: false,
           initNodes: sess.nodes,
+          initHoles: penHolesRef.current,
           frame: 'move',
           bbox: gm.bbox,
           frameAngle: gm.a ?? 0,
@@ -5934,10 +6945,112 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
   };
 
+  /** Czy punkt leży na ciele edytowanego obiektu (wnętrze krzywej wraz z uchwytami, tuż przy linii), a nie tylko na uchwytach i ramce. */
+  const sessionBodyHit = (pt: SKPoint): boolean => {
+    const tol = 6 / Math.max(zoom, 0.05);
+    const bs = penRef.current;
+    if (bs) {
+      let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (const n of bs.nodes) for (const p of [n, n.hin, n.hout]) if (p) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+      return pt.x >= x0 - tol && pt.x <= x1 + tol && pt.y >= y0 - tol && pt.y <= y1 + tol;
+    }
+    const ls = activeVectorLineSession;
+    if (ls) {
+      const dx = ls.p1.x - ls.p0.x;
+      const dy = ls.p1.y - ls.p0.y;
+      const l2 = dx * dx + dy * dy;
+      const u = l2 > 0 ? Math.min(1, Math.max(0, ((pt.x - ls.p0.x) * dx + (pt.y - ls.p0.y) * dy) / l2)) : 0;
+      return Math.hypot(pt.x - (ls.p0.x + dx * u), pt.y - (ls.p0.y + dy * u)) <= tol + (lineAndCurveSettings.strokeWidth ?? 1) / 2;
+    }
+    return false;
+  };
+
+  /**
+   * Menu obiektów dla otwartej sesji. Obiekt edytowany z warstwy zostaje otwarty i zaznaczony (operacje same domykają edycję);
+   * świeżo narysowany najpierw trafia do warstwy i od razu jest zaznaczony ponownie, więc nie trzeba go odznaczać i zaznaczać.
+   */
+  const openMenuForSession = (layer: Layer, e: React.MouseEvent) => {
+    if (!engine.vec.editing) {
+      const before = layer.vectorObjects.length;
+      commitActiveVectorSession();
+      if (layer.vectorObjects.length > before) selectVectorObjects(layer, [layer.vectorObjects[layer.vectorObjects.length - 1].id]);
+    }
+    onObjectMenu?.(e.clientX, e.clientY);
+  };
+
+  /** Prawy przycisk: menu rodzaju węzła (krzywa Beziera) albo menu obiektów wektorowych (zaznaczony lub wskazany obiekt). */
+  const handleContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    if (isSamplingPipetteRef.current) return;
+    const layer = engine.getActiveLayer();
+    if (!layer || !layer.vectorTarget) return;
+    const raw = getDocPoint(e as unknown as React.PointerEvent);
+    if (!raw) return;
+    const pt = { x: raw.x, y: raw.y };
+    const sess = penRef.current;
+    if (activeTool === 'bezier' && sess) {
+      if (sess.phase !== 'editing') return;
+      const ms = penScreenPos(e);
+      const hit = hitTestPen(sess, ms.x, ms.y, pt);
+      if (hit && hit.kind === 'node') {
+        setPen({ ...sess, selected: hit.index });
+        setPenMenu({ index: hit.index });
+        return;
+      }
+      setPenMenu(null);
+      if (hit || sessionBodyHit(pt)) openMenuForSession(layer, e);
+      return;
+    }
+    if (isAnyVectorSessionActive) {
+      if (vectorSessionHit(e as unknown as React.PointerEvent, pt) || sessionBodyHit(pt)) openMenuForSession(layer, e);
+      return;
+    }
+    const sel = engine.vec.selectedIds(layer);
+    const o = activeToolProp === 'vector-select' ? engine.vec.hitTest(layer, pt, 6 / Math.max(zoom, 0.05)) : null;
+    if (o) {
+      if (!sel.includes(o.id)) selectVectorObjects(layer, [o.id]);
+      onObjectMenu?.(e.clientX, e.clientY);
+      return;
+    }
+    const box = sel.length > 0 ? engine.vec.selectionTightBounds(layer) : null;
+    if (box && pt.x >= box.x0 && pt.x <= box.x1 && pt.y >= box.y0 && pt.y <= box.y1) onObjectMenu?.(e.clientX, e.clientY);
+  };
+
   /** Manipulacja (wybór i edycja obiektu) i Pisak (rysowanie odręczne). Zwraca true, gdy zdarzenie obsłużone. */
+  /** Tekst wzdłuż ścieżki: powrót z edytora krzywej do edycji treści (kursor w klikniętym miejscu) */
+  const exitPathCurveMode = (pt: SKPoint) => {
+    const tp = textPathRef.current;
+    const pen = penRef.current;
+    if (!tp || !pen) return;
+    tp.nodes = cloneNodes(normalizeOpenEnds(pen.nodes, pen.closed));
+    tp.closed = pen.closed;
+    penRef.current = null;
+    penDragRef.current = null;
+    setPenMenu(null);
+    setActiveVectorBezierSession(null);
+    refreshPathFrame();
+    textCaretOnRef.current = true;
+    const idx = textIndexAtDocPoint(pt);
+    setTextSelection(idx, idx);
+    focusTextInput();
+    redraw();
+  };
+
   const vectorToolPointerDown = (e: React.PointerEvent, pt: SKPoint): boolean => {
     const layer = engine.getActiveLayer();
     if (!layer || !layer.vectorTarget) return true;
+    // PointerEvent.detail bywa 0 – podwójne kliknięcie wykrywamy samodzielnie
+    const nowT = performance.now();
+    const lc = lastPathClickRef.current;
+    const isDbl = e.detail === 2 || (!!lc && nowT - lc.t < 450 && Math.hypot(e.clientX - lc.x, e.clientY - lc.y) < 6);
+    lastPathClickRef.current = { t: nowT, x: e.clientX, y: e.clientY };
+    if (activeToolProp === 'vector-select' && penRef.current && activeTextSession && textPathRef.current && (isDbl || !vectorSessionHit(e, pt))) {
+      const po = textSessionPathObject('hit', undefined, true);
+      if (po && hitTestVectorObject(po, pt, 6 / Math.max(zoom, 0.05))) {
+        exitPathCurveMode(pt);
+        return true;
+      }
+    }
     if (isAnyVectorSessionActive && vectorSessionHit(e, pt)) return false;
     if (activeToolProp === 'vector-select') {
       // jak w zaznaczaniu prostokątnym: Ctrl (lub Shift) dodaje, Alt odejmuje, Ctrl+Alt zostawia część wspólną;
@@ -5962,7 +7075,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
       if (o) {
         if (sel.length > 1 && sel.includes(o.id)) {
-          if (engine.vec.beginGroupMove(idx, sel)) vecGroupDragRef.current = { start: pt };
+          if (engine.vec.beginGroupMove(idx, sel)) vecGroupDragRef.current = groupDragState(layer, sel, e, pt);
           return true;
         }
         const loaded = engine.vec.beginEdit(idx, o.id);
@@ -5975,7 +7088,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       }
       const box = sel.length > 0 ? engine.vec.selectionTightBounds(layer) : null;
       if (box && pt.x >= box.x0 && pt.x <= box.x1 && pt.y >= box.y0 && pt.y <= box.y1) {
-        if (engine.vec.beginGroupMove(idx, sel)) vecGroupDragRef.current = { start: pt };
+        if (engine.vec.beginGroupMove(idx, sel)) vecGroupDragRef.current = groupDragState(layer, sel, e, pt);
         return true;
       }
       // puste miejsce: zaznaczanie obszarem (nowe zaznaczenie zastępuje stare)
@@ -5990,6 +7103,90 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (isAnyVectorSessionActive) commitActiveVectorSession();
     freehandRef.current = { pts: [pt] };
     return true;
+  };
+
+  /** Prostokąt ramki (w jej lokalnych osiach) → krawędzie obwiedni do przyciągania przenoszonej krzywej do prowadnic. */
+  const bboxExtras = (bb: { x0: number; y0: number; x1: number; y1: number } | undefined, angle: number): { extraX?: number[]; extraY?: number[] } => {
+    if (!bb || Math.abs(angle) > 1e-9) return {};
+    return { extraX: [bb.x0, bb.x1], extraY: [bb.y0, bb.y1] };
+  };
+
+  /** Stan przeciągania zaznaczonych obiektów: punkt startu bez przyciągania kursora i punkty wszystkich przenoszonych obiektów. */
+  const groupDragState = (layer: Layer, ids: string[], e: React.PointerEvent, pt: SKPoint) => {
+    const pts: SnapPoint[] = [];
+    for (const o of layer.layerObjects) if (ids.includes(o.id)) pts.push(...objectSnapPoints(o));
+    const box = engine.vec.selectionTightBounds(layer);
+    return {
+      start: getDocPoint(e) ?? pt,
+      pts,
+      skipIds: ids,
+      extraX: box ? [box.x0, box.x1] : [],
+      extraY: box ? [box.y0, box.y1] : [],
+    };
+  };
+
+  /**
+   * Przyciąganie przenoszonego obiektu: wszystkie jego punkty charakterystyczne (narożniki, środki boków, środek; `pts` w położeniu
+   * początkowym) porównujemy z punktami reszty rysunku i obszaru rysowania, tak jak uchwyt zmiany rozmiaru przyciąga kursor.
+   * Wygrywa najbliższa para (przy remisie narożnik przed środkiem boku, a ten przed środkiem obiektu). Gdy żadna para nie leży w promieniu
+   * przyciągania, krawędzie i środek obwiedni (`extraX`/`extraY`) oraz same punkty przyciągają się do prowadnic. Zablokowana oś (Shift)
+   * wyłącza przyciąganie do punktów i pozostaje niezmieniona. Zwraca poprawione przesunięcie.
+   */
+  const snapMoveDelta = (
+    spec: { pts: SnapPoint[]; skipIds: (string | null | undefined)[]; extraX?: number[]; extraY?: number[] },
+    dx: number,
+    dy: number,
+    lockX: boolean,
+    lockY: boolean
+  ): { dx: number; dy: number; snapped: boolean } => {
+    snapMarkRef.current = null;
+    if (!snapEnabledRef.current) return { dx, dy, snapped: false };
+    const z = Math.max(zoom, 0.05);
+    const tol = settings.get().snapRadius / z;
+    if (!lockX && !lockY && spec.pts.length > 0) {
+      const skip = new Set(spec.skipIds.filter((x): x is string => !!x));
+      const key = [...skip].join('|') + '@' + Math.round(tol * 100);
+      let c = moveSnapCacheRef.current;
+      if (!c || c.key !== key) {
+        const targets: SnapPoint[] = [...canvasSnapPoints(engine.width, engine.height)];
+        for (const l of engine.layers) {
+          if (!l.isVector || !l.ownVisible) continue;
+          for (const o of l.layerObjects) if (o.visible && !skip.has(o.id)) targets.push(...objectSnapPoints(o));
+        }
+        c = { key, index: new SnapIndex(targets, Math.max(tol, 1)) };
+        moveSnapCacheRef.current = c;
+      }
+      let best: { cx: number; cy: number; d: number; kind: SnapPointKind; x: number; y: number } | null = null;
+      for (const p of spec.pts) {
+        const px = p.x + dx;
+        const py = p.y + dy;
+        for (const q of c.index.near(px, py, tol)) {
+          const d = Math.hypot(q.x - px, q.y - py);
+          if (!best || d < best.d - 1e-9 || (Math.abs(d - best.d) <= 1e-9 && SNAP_RANK[q.kind] < SNAP_RANK[best.kind])) best = { cx: q.x - px, cy: q.y - py, d, kind: q.kind, x: q.x, y: q.y };
+        }
+      }
+      if (best) {
+        snapMarkRef.current = { x: best.x, y: best.y, kind: best.kind };
+        return { dx: dx + best.cx, dy: dy + best.cy, snapped: true };
+      }
+    }
+    const tolG = 8 / z;
+    const xs = [...spec.pts.map((p) => p.x), ...(spec.extraX ?? [])];
+    const ys = [...spec.pts.map((p) => p.y), ...(spec.extraY ?? [])];
+    let bestX: number | null = null;
+    let bestY: number | null = null;
+    for (const g of snapGuides()) {
+      for (const v of g.axis === 'v' ? xs : ys) {
+        const d = g.pos - (v + (g.axis === 'v' ? dx : dy));
+        if (Math.abs(d) > tolG) continue;
+        if (g.axis === 'v') {
+          if (bestX === null || Math.abs(d) < Math.abs(bestX)) bestX = d;
+        } else if (bestY === null || Math.abs(d) < Math.abs(bestY)) bestY = d;
+      }
+    }
+    const nx = bestX !== null && !lockX ? dx + bestX : dx;
+    const ny = bestY !== null && !lockY ? dy + bestY : dy;
+    return { dx: nx, dy: ny, snapped: nx !== dx || ny !== dy };
   };
 
   /** Prowadnice, do których działa przyciąganie: widoczne prowadnice użytkownika oraz cztery krawędzie płótna jako prowadnice. */
@@ -6013,52 +7210,36 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
     const tol = settings.get().snapRadius / Math.max(zoom, 0.05);
     const skipId = engine.vec.editingInfo?.id ?? null;
-    let best: { x: number; y: number; d: number } | null = null;
+    type Hit = { x: number; y: number; d: number; kind: SnapMarkKind };
+    let best: Hit | null = null;
+    let bestEdge: Hit | null = null;
     // Tworzenie i przesuwanie prowadnicy: punkt musi być blisko kursora (w obu osiach), a prowadnica przejmuje tylko jego jedną współrzędną
     const dragG = guideDragRef.current ? engine.guides.find((g) => g.id === guideDragRef.current) ?? null : null;
     const gAxis: 'h' | 'v' | null = dragG ? dragG.axis : activeTool === 'guides' ? guideAxisRef.current : null;
-    const consider = (x: number, y: number) => {
+    const consider = (x: number, y: number, kind: SnapMarkKind) => {
       const d = Math.hypot(x - pt.x, y - pt.y);
-      if (d <= tol && (!best || d < best.d)) best = { x, y, d };
+      // przy równej odległości narożnik wygrywa ze środkiem boku, a ten ze środkiem obiektu
+      if (d <= tol && (!best || d < best.d - 1e-9 || (Math.abs(d - best.d) <= 1e-9 && SNAP_RANK[kind] < SNAP_RANK[best.kind]))) best = { x, y, d, kind };
     };
+    for (const q of canvasSnapPoints(engine.width, engine.height)) consider(q.x, q.y, q.kind);
     for (const l of engine.layers) {
       if (!l.isVector || !l.ownVisible) continue;
       for (const o of l.layerObjects) {
         if (!o.visible || o.id === skipId) continue;
-        if (o.kind === 'line') {
-          consider(o.p0.x, o.p0.y);
-          consider(o.p1.x, o.p1.y);
-        } else if (o.kind === 'path') {
-          for (const n of o.nodes) consider(n.x, n.y);
-        } else if (o.kind === 'shape' && shapeSnapPoints(o.settings.shapeKind, o.width, o.height, o.settings)) {
-          // wielokąt, gwiazda, strzałka, trójkąt, romb, elipsa, serce: własne wierzchołki zamiast naroży ramki
-          const ca = Math.cos(o.angle);
-          const sa = Math.sin(o.angle);
-          for (const q of shapeSnapPoints(o.settings.shapeKind, o.width, o.height, o.settings)!) {
-            const lx = o.flipX ? -q.x : q.x;
-            const ly = o.flipY ? -q.y : q.y;
-            consider(o.center.x + lx * ca - ly * sa, o.center.y + lx * sa + ly * ca);
-          }
-        } else {
-          const ca = Math.cos(o.angle);
-          const sa = Math.sin(o.angle);
-          for (const fy of [-1, 0, 1]) {
-            for (const fx of [-1, 0, 1]) {
-              const lx = (fx * o.width) / 2;
-              const ly = (fy * o.height) / 2;
-              consider(o.center.x + lx * ca - ly * sa, o.center.y + lx * sa + ly * ca);
-            }
-          }
-        }
+        const c = snapCandidates(o, pt, tol, !gAxis);
+        for (const q of c.points) consider(q.x, q.y, q.kind);
+        if (c.edge && (!bestEdge || c.edge.d < bestEdge.d)) bestEdge = { ...c.edge, kind: 'edge' };
       }
     }
     let x = pt.x;
     let y = pt.y;
     let snapped = false;
-    const b = best as { x: number; y: number; d: number } | null;
+    const b = best as Hit | null;
+    const eb = bestEdge as Hit | null;
+    let markKind: SnapMarkKind = 'guide';
     if (b && gAxis) {
       // pozycja prowadnicy to tylko jedna współrzędna punktu; znacznik pokazuje cały punkt charakterystyczny
-      snapMarkRef.current = { x: b.x, y: b.y };
+      snapMarkRef.current = { x: b.x, y: b.y, kind: b.kind };
       snapMoveValsRef.current = [gAxis === 'v' ? b.x : b.y];
       return gAxis === 'v' ? { x: b.x, y: pt.y } : { x: pt.x, y: b.y };
     }
@@ -6066,6 +7247,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       x = b.x;
       y = b.y;
       snapped = true;
+      markKind = b.kind;
+    } else if (eb) {
+      // dowolny punkt wzdłuż boku obiektu: kółko, tak jak przy prowadnicach
+      x = eb.x;
+      y = eb.y;
+      snapped = true;
+      markKind = 'edge';
     } else {
       let bx: number | null = null;
       let by: number | null = null;
@@ -6083,15 +7271,24 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         snapped = true;
       }
     }
-    snapMarkRef.current = snapped ? { x, y } : null;
-    if (snapped) snapMoveValsRef.current = b ? [x, y] : [...(x !== pt.x ? [x] : []), ...(y !== pt.y ? [y] : [])];
+    snapMarkRef.current = snapped ? { x, y, kind: markKind } : null;
+    if (snapped) snapMoveValsRef.current = b || eb ? [x, y] : [...(x !== pt.x ? [x] : []), ...(y !== pt.y ? [y] : [])];
     return snapped ? { x, y } : pt;
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if (e.button === 1 || isSpacePressed || activeTool === 'pan') {
       setIsPanning(true);
-      setPanStart({ x: e.clientX - panOffset.x, y: e.clientY - panOffset.y });
+      setPanStart({ x: e.clientX, y: e.clientY });
+      panStartPanRef.current = { x: panOffset.x, y: panOffset.y };
+      rotateDragRef.current = null;
+      if (e.shiftKey && isSpacePressed && e.button === 0 && onUpdateViewAngle && containerRef.current) {
+        // Shift+Spacja+przeciąganie: obrót widoku wokół jego środka
+        const r = containerRef.current.getBoundingClientRect();
+        const cx = r.left + r.width / 2;
+        const cy = r.top + r.height / 2;
+        rotateDragRef.current = { cx, cy, a0: viewRot.angle, p0: Math.atan2(e.clientY - cy, e.clientX - cx) };
+      }
       try {
         (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
       } catch {}
@@ -6103,6 +7300,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       const st =
         activeTool === 'stamp'
           ? stampSettings
+          : activeTool === 'patch'
+          ? { ...patchSettings, spacing: 100 }
           : activeTool === 'deform'
           ? deformSettings
           : activeTool === 'color-replace'
@@ -6110,7 +7309,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           : activeTool === 'correction-brush'
           ? correctionBrushSettings
           : brushSettings;
-      const layer: 1 | 2 = e.ctrlKey || e.metaKey ? 2 : 1;
+      const layer: 1 | 2 = (e.ctrlKey || e.metaKey) && activeTool !== 'patch' ? 2 : 1;
       adjustRef.current = {
         tool: activeTool,
         layer,
@@ -6155,19 +7354,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         activeTool === 'pipette' ||
         activeTool === 'zoom' ||
         (activeTool === 'bezier' && !!penRef.current) ||
+        activeTool === 'ai-select' ||
         isQuickPipette);
 
     if (e.button !== 0 && !isRightButtonAllowed) return;
 
     if (containerRef.current) {
-      const rect = containerRef.current.getBoundingClientRect();
-      cursorPosRef.current = {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-      };
+      cursorPosRef.current = clientToStage(e.clientX, e.clientY);
     }
 
     snapDownValsRef.current = [];
+    moveSnapCacheRef.current = null;
     const pt = snapDocPoint(getDocPoint(e));
     if (!pt) return;
     snapDownValsRef.current = [...snapMoveValsRef.current];
@@ -6189,6 +7386,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         const d = Math.abs((g.axis === 'v' ? pt.x : pt.y) - g.pos);
         if (d <= tol && (!hit || d < hit.d)) hit = { id: g.id, d };
       }
+      guideBeforeRef.current = engine.snapshotGuides();
       const id = hit ? hit.id : engine.addGuide(guideAxisRef.current, guideAxisRef.current === 'v' ? rnd(pt.x) : rnd(pt.y));
       guideSelRef.current = id;
       guideDragRef.current = id;
@@ -6212,6 +7410,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           if (hit) {
             if (isAnyVectorSessionActive) commitActiveVectorSession();
             engine.vec.clearSelection();
+            guideBeforeRef.current = engine.snapshotGuides();
             guideSelRef.current = hit.id;
             guideDragRef.current = hit.id;
             setGuidesRev((r) => r + 1);
@@ -6350,10 +7549,33 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       focusTextInput();
       return;
     }
+    if (vecHit && activeTextSession && textPathRef.current) {
+      // tekst wzdłuż ścieżki: klik w krawędź lub uchwyt ramki wychodzi z edycji treści i pokazuje ścieżkę w edytorze krzywej
+      const tp = textPathRef.current;
+      textCaretOnRef.current = false;
+      textInputRef.current?.blur();
+      const ns: ActiveVectorBezierSession = { nodes: cloneNodes(tp.nodes), closed: tp.closed, phase: 'editing', selected: -1 };
+      setPen(ns);
+      // trzymany przycisk: od razu zaczynamy przeciąganie (ramki / węzła) w edytorze krzywej
+      const ms0 = penScreenPos(e);
+      const ph = hitTestPen(ns, ms0.x, ms0.y, pt);
+      if (ph && ph.kind !== 'frame') {
+        penPointerDown(e, pt);
+      } else if (typeof vecHit === 'string') {
+        // uchwyt / krawędź ramki tekstu → ten sam rodzaj przeciągania ramki krzywej (przesuwanie, skalowanie, obrót)
+        const gm = penFrameGeom(ns);
+        penDragRef.current = {
+          kind: 'frame', frame: ph && ph.kind === 'frame' ? ph.frame : vecHit, index: -1, startPt: pt, rawStart: getDocPoint(e) ?? pt,
+          startScreen: ms0, moved: false, initNodes: ns.nodes, initHoles: penHolesRef.current, bbox: gm?.bbox, frameAngle: gm?.a ?? 0,
+        };
+      }
+      redraw();
+      return;
+    }
     if (vecHit) {
       setActiveVectorHandleSynced(vecHit);
       // przesuwanie figury / obiektu: punkt bez przyciągania kursora (przyciągają się granice obiektu do prowadnic)
-      vectorDragStartPtRef.current = vecHit === 'move' && (activeVectorShapeSession || activeTextSession) ? getDocPoint(e) ?? pt : pt;
+      vectorDragStartPtRef.current = vecHit === 'move' && (activeVectorShapeSession || activeTextSession || activeVectorLineSession) ? getDocPoint(e) ?? pt : pt;
       if (activeVectorLineSession) {
         vectorInitialSessionStateRef.current = { ...activeVectorLineSession };
       } else if (activeVectorShapeSession) {
@@ -6364,14 +7586,13 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       } else if (activeTextSession) {
         vectorInitialSessionStateRef.current = { ...activeTextSession };
       }
-      focusTextInput();
+      if (activeTextSession) leaveTextEditing();
       return;
     }
 
     // Kliknięcie poza istniejącą sesją wektorową lub transformacją zatwierdza poprzednią
     if (
       activeTool === 'select-rect' ||
-      activeTool === 'select-ellipse' ||
       activeTool === 'select-lasso'
     ) {
       if (activeVectorLineSession || activeVectorBezierSession || activeVectorShapeSession) {
@@ -6396,10 +7617,28 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       if (activeVectorLineSession || activeVectorBezierSession || activeVectorShapeSession || activeTextSession) {
         commitActiveVectorSession();
       }
-      const p = { x: rnd(pt.x), y: rnd(pt.y) };
+      const p = { x: vnd(pt.x), y: vnd(pt.y) };
       setDragStartPointSynced(p);
       setCurrentDragPoint(p);
       setIsDrawingSynced(true);
+      return;
+    }
+
+    // Zaznaczenie AI: klik = punkt, przeciągnięcie = ramka (albo pociągnięcie pędzlem); Alt lub prawy przycisk = punkt „tu nie”
+    if (activeTool === 'ai-select') {
+      const neg = e.altKey || e.button === 2;
+      aiDragRef.current = {
+        start: pt,
+        startScreen: { x: e.clientX, y: e.clientY },
+        cur: pt,
+        path: [pt],
+        dragging: false,
+        neg,
+        ctrl: (e.ctrlKey || e.metaKey) && !neg,
+        shift: e.shiftKey && !neg,
+        input: aiOptions.get().input,
+      };
+      engine.aiIfExists?.clearHover();
       return;
     }
 
@@ -6419,7 +7658,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       return;
     }
 
-    if (activeTool === 'select-rect' || activeTool === 'select-ellipse') {
+    if (activeTool === 'select-rect') {
       engine.selectionManager.wandSeedPoint = null;
       setDragStartPointSynced(pt);
       setCurrentDragPoint(pt);
@@ -6429,6 +7668,30 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     if (activeTool === 'select-lasso') {
       engine.selectionManager.wandSeedPoint = null;
+      if (selectionSettings.lassoMode === 'magnetic') {
+        if (lassoMultiRef.current) {
+          const pts = lassoPointsRef.current;
+          // kliknięcie w pierwszy punkt zamyka i zatwierdza
+          if (pts.length >= 3 && Math.hypot(pt.x - pts[0].x, pt.y - pts[0].y) * zoom <= 8) {
+            lassoApiRef.current.finish(e.ctrlKey || e.metaKey, e.altKey);
+            return;
+          }
+          const live = magLiveRef.current;
+          if (live.length >= 2) magCommit(live);
+          return;
+        }
+        magSrcRef.current = engine.getLassoSampleCanvas(selectionSettings.sampleSource);
+        const a = magAnchorAt(pt, true);
+        setDragStartPointSynced(a);
+        setCurrentDragPoint(a);
+        setLassoPts([a]);
+        magAnchorsRef.current = [1];
+        lassoMultiRef.current = true;
+        setLassoMultiActive(true);
+        lassoPressRef.current = null;
+        setIsDrawingSynced(true);
+        return;
+      }
       if (selectionSettings.lassoMode === 'polygon') {
         const ms = penScreenPos(e);
         if (lassoMultiRef.current) {
@@ -6439,12 +7702,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
             lassoApiRef.current.finish(e.ctrlKey || e.metaKey, e.altKey);
             return;
           }
+          lassoStrokesRef.current.push(pts.length);
           lassoPressRef.current = { screen: ms, moved: false, first: false };
           return;
         }
         setDragStartPointSynced(pt);
         setCurrentDragPoint(pt);
         setLassoPts([pt]);
+        lassoStrokesRef.current = [0];
         lassoMultiRef.current = true;
         setLassoMultiActive(true);
         lassoPressRef.current = { screen: ms, moved: false, first: true };
@@ -6512,7 +7777,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     if (
       engine.hasCorrectionSession &&
-      (activeTool === 'brush' || activeTool === 'eraser' || activeTool === 'correction-brush' || activeTool === 'deform' || activeTool === 'color-replace' || activeTool === 'stamp')
+      (activeTool === 'brush' || activeTool === 'eraser' || activeTool === 'correction-brush' || activeTool === 'deform' || activeTool === 'patch' || activeTool === 'color-replace' || activeTool === 'stamp')
     ) {
       enterLiveOverSession();
     }
@@ -6549,8 +7814,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       if (e.shiftKey && lastBrushStrokeDocPointRef.current) {
         const fromPt = lastBrushStrokeDocPointRef.current;
         const toPt = pt;
-        const strokeResult1 = engine.brushEngine.beginStroke(fromPt, layer, currentBrushSettings, effectiveIsEraser);
-        const strokeResult2 = engine.brushEngine.continueStroke(toPt, layer, currentBrushSettings, effectiveIsEraser);
+        // linia prosta: bez stabilizacji (lina skróciłaby linię)
+        const lineSettings: BrushSettings = currentBrushSettings.params ? { ...currentBrushSettings, params: { ...currentBrushSettings.params, smoothing: 0 } } : currentBrushSettings;
+        const smp = brushSample(e);
+        const strokeResult1 = engine.brushEngine.beginStroke(fromPt, layer, lineSettings, effectiveIsEraser, smp);
+        const strokeResult2 = engine.brushEngine.continueStroke(toPt, layer, lineSettings, effectiveIsEraser, smp);
 
         const left = Math.min(strokeResult1.dirtyRect.left, strokeResult2.dirtyRect.left);
         const top = Math.min(strokeResult1.dirtyRect.top, strokeResult2.dirtyRect.top);
@@ -6570,7 +7838,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         }
         lastBrushStrokeDocPointRef.current = { ...toPt };
       } else {
-        const strokeResult = engine.brushEngine.beginStroke(pt, layer, currentBrushSettings, effectiveIsEraser);
+        const strokeResult = engine.brushEngine.beginStroke(pt, layer, currentBrushSettings, effectiveIsEraser, brushSample(e));
 
         if (canvasRef.current && strokeResult.dirtyRect.width > 0) {
           engine.compositeToViewport(canvasRef.current, strokeResult.dirtyRect);
@@ -6619,6 +7887,21 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         engine.compositeToViewport(canvasRef.current, strokeResult.dirtyRect);
       }
       lastBrushStrokeDocPointRef.current = { ...pt };
+    }
+
+    if (activeTool === 'patch') {
+      if (patchRunRef.current) {
+        onShowToast?.('Łatka jeszcze liczy poprzedni obszar (Esc – anuluj)');
+        return;
+      }
+      if (layer.isVector || layer.isGroup || layer.isAdjustment || engine.maskView || (layer.editMask && layer.hasMask) || layer.grayView) {
+        onShowToast?.('Łatka działa na pikselach warstwy rastrowej (nie na masce ani warstwie wektorowej)');
+        return;
+      }
+      setIsDrawingSynced(true);
+      patchStrokeRef.current = { pts: [{ ...pt }], size: patchSettings.size };
+      bumpPatch();
+      return;
     }
 
     if (activeTool === 'color-replace') {
@@ -6794,10 +8077,21 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
     if (containerRef.current) {
       const rect = containerRef.current.getBoundingClientRect();
-      cursorPosRef.current = {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-      };
+      cursorPosRef.current = clientToStage(e.clientX, e.clientY);
+      {
+        const h = hoverDirRef.current, cp = cursorPosRef.current;
+        if (!h.init) {
+          h.ax = cp.x; h.ay = cp.y; h.init = true;
+        } else {
+          const dx = cp.x - h.ax, dy = cp.y - h.ay;
+          if (Math.hypot(dx, dy) >= 5) {
+            const tgt = Math.atan2(dy, dx);
+            h.angle = h.moved ? h.angle + Math.atan2(Math.sin(tgt - h.angle), Math.cos(tgt - h.angle)) * 0.5 : tgt;
+            h.moved = true;
+            h.ax = cp.x; h.ay = cp.y;
+          }
+        }
+      }
       if (rulerMarkXRef.current) {
         rulerMarkXRef.current.style.display = 'block';
         rulerMarkXRef.current.style.left = `${e.clientX - rect.left}px`;
@@ -6812,11 +8106,33 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     lastDocPtRef.current = pt;
     updateStatusBarPos(pt);
 
+    if (isPanning && rotateDragRef.current) {
+      const rd = rotateDragRef.current;
+      const p = Math.atan2(e.clientY - rd.cy, e.clientX - rd.cx);
+      let na = rd.a0 + ((p - rd.p0) * 180) / Math.PI;
+      // Ctrl przyciąga do pełnych 15°
+      if (e.ctrlKey) na = Math.round(na / 15) * 15;
+      onUpdateViewAngle?.(na);
+      return;
+    }
     if (isPanning) {
+      const pd = clientDeltaToStage(e.clientX - panStart.x, e.clientY - panStart.y);
       onUpdatePan({
-        x: e.clientX - panStart.x,
-        y: e.clientY - panStart.y,
+        x: panStartPanRef.current.x + pd.x,
+        y: panStartPanRef.current.y + pd.y,
       });
+      return;
+    }
+
+    if (activeTool === 'ai-select') {
+      const d = aiDragRef.current;
+      if (d && pt) {
+        d.cur = pt;
+        d.path.push(pt);
+        if (!d.dragging && Math.hypot(e.clientX - d.startScreen.x, e.clientY - d.startScreen.y) > 4) d.dragging = true;
+      } else if (!d && pt && e.buttons === 0) {
+        engine.ai.hoverAt(Math.floor(pt.x), Math.floor(pt.y));
+      }
       return;
     }
 
@@ -6832,7 +8148,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     // Manipulacja: przeciąganie zaznaczonych obiektów i zaznaczanie obszarem
     if (vecGroupDragRef.current && pt) {
       const g = vecGroupDragRef.current;
-      engine.vec.groupMoveTo(pt.x - g.start.x, pt.y - g.start.y);
+      // punkty wszystkich przenoszonych obiektów przyciągają się do punktów reszty rysunku (jak uchwyt przy zmianie rozmiaru)
+      const cur = getDocPoint(e) ?? pt;
+      const sn = snapMoveDelta(g, cur.x - g.start.x, cur.y - g.start.y, false, false);
+      engine.vec.groupMoveTo(sn.dx, sn.dy, sn.snapped);
       onCanvasModified();
       return;
     }
@@ -6899,9 +8218,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     // Interakcja przeciągania uchwytu wektorowego
     if (activeVectorHandle && pt) {
-      const rawPt = activeVectorHandle === 'move' && (activeVectorShapeSession || activeTextSession) ? getDocPoint(e) ?? pt : pt;
-      updateVectorHandleInteraction(rawPt, e.shiftKey, e.altKey);
+      const rawPt = activeVectorHandle === 'move' && (activeVectorShapeSession || activeTextSession || activeVectorLineSession) ? getDocPoint(e) ?? pt : pt;
+      // przy przenoszeniu znacznik przyciągania ustawia sam ruch obiektu (snapMoveDelta)
       if (rawPt !== pt) snapMarkRef.current = null;
+      updateVectorHandleInteraction(rawPt, e.shiftKey, e.altKey);
       return;
     }
 
@@ -7053,8 +8373,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     const layer = engine.getActiveLayer();
     if (!layer) return;
 
-    if (activeTool === 'select-rect' || activeTool === 'select-ellipse') {
+    if (activeTool === 'select-rect') {
       setCurrentDragPoint(pt);
+      return;
+    }
+
+    if (activeTool === 'select-lasso' && lassoMultiRef.current && selectionSettings.lassoMode === 'magnetic') {
+      setCurrentDragPoint(pt);
+      magMove(pt);
       return;
     }
 
@@ -7115,16 +8441,17 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           ? native.getCoalescedEvents()
           : [e];
 
+      // jedno złożenie widoku na zdarzenie: wszystkie próbki trafiają do pędzla, a odświeżany jest sumaryczny prostokąt
+      let dirtyAcc: SKRectI | null = null;
       for (const ev of events) {
         const subPt = getDocPoint(ev);
         if (!subPt) continue;
-        const strokeResult = engine.brushEngine.continueStroke(subPt, layer, currentBrushSettings, effectiveIsEraser);
+        const strokeResult = engine.brushEngine.continueStroke(subPt, layer, currentBrushSettings, effectiveIsEraser, brushSample(ev));
 
-        if (canvasRef.current && strokeResult.dirtyRect.width > 0) {
-          engine.compositeToViewport(canvasRef.current, strokeResult.dirtyRect);
-        }
+        if (strokeResult.dirtyRect.width > 0) dirtyAcc = unionDirty(dirtyAcc, strokeResult.dirtyRect);
         lastBrushStrokeDocPointRef.current = { ...subPt };
       }
+      if (canvasRef.current && dirtyAcc) engine.compositeToViewport(canvasRef.current, dirtyAcc);
     }
 
     if (activeTool === 'correction-brush') {
@@ -7137,6 +8464,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           ? native.getCoalescedEvents()
           : [e];
 
+      // jedno złożenie widoku na zdarzenie: wszystkie próbki trafiają do pędzla, a odświeżany jest sumaryczny prostokąt
+      let dirtyAcc: SKRectI | null = null;
       for (const ev of events) {
         const subPt = getDocPoint(ev);
         if (!subPt) continue;
@@ -7149,11 +8478,25 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           mask
         );
 
-        if (canvasRef.current && strokeResult.dirtyRect.width > 0) {
-          engine.compositeToViewport(canvasRef.current, strokeResult.dirtyRect);
-        }
+        if (strokeResult.dirtyRect.width > 0) dirtyAcc = unionDirty(dirtyAcc, strokeResult.dirtyRect);
         lastBrushStrokeDocPointRef.current = { ...subPt };
       }
+      if (canvasRef.current && dirtyAcc) engine.compositeToViewport(canvasRef.current, dirtyAcc);
+    }
+
+    if (activeTool === 'patch' && patchStrokeRef.current && !patchRunRef.current) {
+      const native = e.nativeEvent as PointerEvent;
+      const events: (React.PointerEvent | PointerEvent)[] =
+        typeof native.getCoalescedEvents === 'function' && native.getCoalescedEvents().length > 0 ? native.getCoalescedEvents() : [e];
+      const ps = patchStrokeRef.current;
+      for (const ev of events) {
+        const sp = getDocPoint(ev);
+        if (!sp) continue;
+        const last = ps.pts[ps.pts.length - 1];
+        // punkty gęściej niż co ćwierć piksela nic nie wnoszą
+        if (Math.hypot(sp.x - last.x, sp.y - last.y) >= 0.5) ps.pts.push({ x: sp.x, y: sp.y });
+      }
+      bumpPatch();
     }
 
     if (activeTool === 'deform') {
@@ -7166,6 +8509,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           ? native.getCoalescedEvents()
           : [e];
 
+      // jedno złożenie widoku na zdarzenie: wszystkie próbki trafiają do pędzla, a odświeżany jest sumaryczny prostokąt
+      let dirtyAcc: SKRectI | null = null;
       for (const ev of events) {
         const subPt = getDocPoint(ev);
         if (!subPt) continue;
@@ -7178,11 +8523,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           mask
         );
 
-        if (canvasRef.current && strokeResult.dirtyRect.width > 0) {
-          engine.compositeToViewport(canvasRef.current, strokeResult.dirtyRect);
-        }
+        if (strokeResult.dirtyRect.width > 0) dirtyAcc = unionDirty(dirtyAcc, strokeResult.dirtyRect);
         lastBrushStrokeDocPointRef.current = { ...subPt };
       }
+      if (canvasRef.current && dirtyAcc) engine.compositeToViewport(canvasRef.current, dirtyAcc);
     }
 
     if (activeTool === 'color-replace' && engine.brushEngine.isColorReplace) {
@@ -7195,6 +8539,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           ? native.getCoalescedEvents()
           : [e];
 
+      // jedno złożenie widoku na zdarzenie: wszystkie próbki trafiają do pędzla, a odświeżany jest sumaryczny prostokąt
+      let dirtyAcc: SKRectI | null = null;
       for (const ev of events) {
         const subPt = getDocPoint(ev);
         if (!subPt) continue;
@@ -7207,11 +8553,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           mask
         );
 
-        if (canvasRef.current && strokeResult.dirtyRect.width > 0) {
-          engine.compositeToViewport(canvasRef.current, strokeResult.dirtyRect);
-        }
+        if (strokeResult.dirtyRect.width > 0) dirtyAcc = unionDirty(dirtyAcc, strokeResult.dirtyRect);
         lastBrushStrokeDocPointRef.current = { ...subPt };
       }
+      if (canvasRef.current && dirtyAcc) engine.compositeToViewport(canvasRef.current, dirtyAcc);
     }
 
     if (activeTool === 'stamp' && engine.brushEngine.isStamp && stampBasePointRef.current) {
@@ -7221,6 +8566,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           ? native.getCoalescedEvents()
           : [e];
 
+      // jedno złożenie widoku na zdarzenie: wszystkie próbki trafiają do pędzla, a odświeżany jest sumaryczny prostokąt
+      let dirtyAcc: SKRectI | null = null;
       for (const ev of events) {
         const subPt = getDocPoint(ev);
         if (!subPt) continue;
@@ -7231,11 +8578,10 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           stampSettings
         );
 
-        if (canvasRef.current && strokeResult.dirtyRect.width > 0) {
-          engine.compositeToViewport(canvasRef.current, strokeResult.dirtyRect);
-        }
+        if (strokeResult.dirtyRect.width > 0) dirtyAcc = unionDirty(dirtyAcc, strokeResult.dirtyRect);
         lastBrushStrokeDocPointRef.current = { ...subPt };
       }
+      if (canvasRef.current && dirtyAcc) engine.compositeToViewport(canvasRef.current, dirtyAcc);
     }
   };
 
@@ -7252,6 +8598,36 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     if (isPanning) {
       setIsPanning(false);
+      rotateDragRef.current = null;
+      return;
+    }
+
+    if (aiDragRef.current) {
+      const d = aiDragRef.current;
+      aiDragRef.current = null;
+      const W = engine.width;
+      const H = engine.height;
+      const cl = (p: { x: number; y: number }) => ({ x: Math.min(W - 0.001, Math.max(0, p.x)), y: Math.min(H - 0.001, Math.max(0, p.y)) });
+      const label = d.neg ? 0 : 1;
+      const ai = engine.ai;
+      // Ctrl = dodaj kolejny obiekt, Shift = odejmij obiekt (nowa sesja z danym trybem); Alt = punkt ujemny w bieżącej sesji
+      const opts = d.ctrl ? { settings: selectionSettings, newObject: true, mode: 'add' as const } : d.shift ? { settings: selectionSettings, newObject: true, mode: 'subtract' as const } : { settings: selectionSettings };
+      if (!d.dragging) {
+        const p = cl(d.start);
+        if (label === 0 && !ai.sessionActive) onShowToast?.('Najpierw zaznacz obiekt klikiem; Alt+klik oznacza miejsca, które mają zostać poza zaznaczeniem');
+        else ai.addPrompt({ kind: 'point', points: [{ x: Math.floor(p.x) + 0.5, y: Math.floor(p.y) + 0.5, label }] }, opts);
+      } else if (d.input === 'brush') {
+        if (label === 0 && !ai.sessionActive) onShowToast?.('Najpierw zaznacz obiekt; pociągnięcie z Alt oznacza miejsca, które mają zostać poza zaznaczeniem');
+        else {
+          const pts = sampleStroke(d.path.map(cl), 12, 10 / Math.max(zoom, 0.05)).map((q) => ({ x: q.x, y: q.y, label: label as 0 | 1 }));
+          ai.addPrompt({ kind: 'stroke', points: pts }, opts);
+        }
+      } else {
+        const a = cl(d.start);
+        const b = cl(d.cur);
+        if (Math.abs(b.x - a.x) >= 2 && Math.abs(b.y - a.y) >= 2) ai.addPrompt({ kind: 'box', points: [], box: { x0: a.x, y0: a.y, x1: b.x, y1: b.y } }, opts);
+      }
+      onCanvasModified();
       return;
     }
 
@@ -7264,8 +8640,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         engine.removeGuide(id);
         if (guideSelRef.current === id) guideSelRef.current = null;
       }
+      if (guideBeforeRef.current) engine.recordGuides(guideBeforeRef.current);
+      guideBeforeRef.current = null;
       setGuidesRev((r) => r + 1);
       onVectorSelectionChange?.();
+      onCanvasModified();
       return;
     }
 
@@ -7341,7 +8720,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       vectorDragStartPtRef.current = null;
       vectorInitialSessionStateRef.current = null;
       redraw();
-      if (activeTextSession) focusTextInput();
+      if (activeTextSession && textCaretOnRef.current) focusTextInput();
       return;
     }
 
@@ -7479,13 +8858,14 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           onUpdatePan({ x: newPanX, y: newPanY });
         } else {
           // Kliknięcie LPM (przybliża) lub PPM (oddala) względem kursora myszy
-          const zoomFactor = button === 2 ? 0.7 : 1.4;
+          // Shift (jak w kursorze lupy) oddala tak samo jak PPM
+          const zoomFactor = button === 2 || e.shiftKey || isShiftKeyDown ? 0.7 : 1.4;
           const newZoom = Math.min(25.0, Math.max(0.05, Number((zoom * zoomFactor).toFixed(3))));
 
           if (containerRef.current) {
-            const rect = containerRef.current.getBoundingClientRect();
-            const mouseX = e.clientX - rect.left - rect.width / 2;
-            const mouseY = e.clientY - rect.top - rect.height / 2;
+            const zsp = clientToStage(e.clientX, e.clientY);
+            const mouseX = zsp.x - stageSizeRef.current.width / 2;
+            const mouseY = zsp.y - stageSizeRef.current.height / 2;
 
             const newPanX = mouseX - (endPt.x - engine.width / 2) * newZoom;
             const newPanY = mouseY - (endPt.y - engine.height / 2) * newZoom;
@@ -7502,6 +8882,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     }
 
     // Lasso punkt po punkcie: puszczenie przycisku nie kończy sesji; zwykłe kliknięcie dodaje odcinek prosty
+    if (activeTool === 'select-lasso' && lassoMultiRef.current && selectionSettings.lassoMode === 'magnetic') return;
     if (activeTool === 'select-lasso' && lassoMultiRef.current) {
       const pr = lassoPressRef.current;
       lassoPressRef.current = null;
@@ -7561,10 +8942,11 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
     const layer = engine.getActiveLayer();
 
-    if ((activeTool === 'select-rect' || activeTool === 'select-ellipse') && dragStartPoint && currentDragPoint) {
+    if (activeTool === 'select-rect' && dragStartPoint && currentDragPoint) {
       const hasMoved = dragStartPoint.x !== currentDragPoint.x || dragStartPoint.y !== currentDragPoint.y;
-      engine.applySelectionShape(
-        activeTool === 'select-rect' ? 'rect' : 'ellipse',
+      engine.applySelectionKind(
+        selectionSettings.selShapeKind ?? 'rect',
+        vectorShapeSettings,
         [dragStartPoint, currentDragPoint],
         getModifiedSelectionSettings(e),
         e.shiftKey || isShiftKeyDown,
@@ -7652,6 +9034,49 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       onCanvasModified();
     }
 
+    if (activeTool === 'patch') {
+      setIsDrawingSynced(false);
+      const ps = patchStrokeRef.current;
+      if (ps && !patchRunRef.current) {
+        const sel = engine.selectionManager.hasActiveSelection ? engine.selectionManager.maskCanvas : null;
+        const holder: { run: PatchRun; progress: number } = { run: null as unknown as PatchRun, progress: 0 };
+        const run = applyPatch(layer, ps, patchSettings, sel, (f) => {
+          holder.progress = f;
+          bumpPatch();
+        });
+        if (!run) {
+          patchStrokeRef.current = null;
+          bumpPatch();
+        } else {
+          holder.run = run;
+          patchRunRef.current = holder;
+          bumpPatch();
+          void run.result.then((r) => {
+            patchRunRef.current = null;
+            patchStrokeRef.current = null;
+            const li = engine.layers.indexOf(layer);
+            if (r.done && li >= 0) {
+              engine.pushTileAction({
+                type: 'tiles',
+                description: 'Łatka (inpainting)',
+                layerIndex: li,
+                before: r.done.before,
+                after: r.done.after,
+              });
+              if (canvasRef.current) engine.compositeToViewport(canvasRef.current, r.done.dirtyRect);
+              onCanvasModified();
+            } else if (r.error === 'empty') {
+              onShowToast?.('Łatka: brak treści do wypełnienia (cały obszar wokół jest zamalowany lub pusty)');
+            } else if (r.error) {
+              onShowToast?.(`Łatka: błąd obliczeń (${r.error})`);
+            }
+            bumpPatch();
+          });
+        }
+      }
+      return;
+    }
+
     if (activeTool === 'deform') {
       const subAction = getDeformSubAction(activeCorrectionButtonRef.current);
       const endResult = engine.brushEngine.endDeformStroke(layer);
@@ -7722,6 +9147,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     if (isPanning || isSpacePressed || activeTool === 'pan') {
       return isPanning ? 'grabbing' : 'grab';
     }
+    if (activeTool === 'ai-select') return 'crosshair';
     if (
       activeTool === 'brush' ||
       activeTool === 'eraser' ||
@@ -7729,6 +9155,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       activeTool === 'color-replace' ||
       activeTool === 'stamp' ||
       activeTool === 'deform' ||
+      activeTool === 'patch' ||
       activeTool === 'pipette' ||
       isQuickPipetteActive
     ) {
@@ -7796,25 +9223,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
   };
   cursorStyleRef.current = getCursorStyle();
 
-  const handleDrop = (e: React.DragEvent) => {
-    e.preventDefault();
-    const files = e.dataTransfer.files;
-    if (files.length > 0) {
-      const file = files[0];
-      if (file.type.startsWith('image/')) {
-        const reader = new FileReader();
-        reader.onload = (event) => {
-          const img = new Image();
-          img.onload = () => {
-            engine.importImage(img, file.name);
-            onCanvasModified();
-          };
-          img.src = event.target?.result as string;
-        };
-        reader.readAsDataURL(file);
-      }
-    }
-  };
+  // Upuszczanie plików z dysku obsługuje App na poziomie całego okna (dialog wyboru, nakładka): patrz `core/DropFiles.ts`.
 
   /** Kliknięcie lub przesunięcie po linijce wstawia prowadnicę (górna: pionową, lewa: poziomą) i pozwala ją od razu ustawić. */
   const startGuideFromRuler = (axis: 'h' | 'v', e: React.PointerEvent) => {
@@ -7828,6 +9237,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
     const rect = box.getBoundingClientRect();
     const docX = (e.clientX - rect.left - rect.width / 2 - panOffset.x) / zoom + engine.width / 2;
     const docY = (e.clientY - rect.top - rect.height / 2 - panOffset.y) / zoom + engine.height / 2;
+    guideBeforeRef.current = engine.snapshotGuides();
     const id = engine.addGuide(axis, Math.round(axis === 'v' ? docX : docY));
     guideSelRef.current = id;
     guideDragRef.current = id;
@@ -7855,7 +9265,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
 
   return (
     <div className="flex flex-col flex-1 min-w-0 h-full" data-testid="viewport-root">
-      {rulersVisible && (
+      {rulersVisible && !rotated && (
         <div className="flex shrink-0 bg-[color:var(--h-2a2a2a,#2a2a2a)]" style={{ height: RULER_SIZE }}>
           <div className="shrink-0 border-b border-r border-[color:var(--h-111111,#111111)]" style={{ width: RULER_SIZE, height: RULER_SIZE }} />
           <RulerBar
@@ -7875,7 +9285,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         </div>
       )}
       <div className="flex flex-1 min-h-0 min-w-0">
-        {rulersVisible && (
+        {rulersVisible && !rotated && (
           <RulerBar
             testId="ruler-left"
             axis="y"
@@ -7893,7 +9303,15 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         )}
     <div
       ref={containerRef}
-      onContextMenu={(e) => e.preventDefault()}
+      // Przeglądarka przewija kontener do ukrytego pola tekstu; widok przesuwamy sami (panOffset), więc natywne przewinięcie cofamy
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        if (el.scrollLeft || el.scrollTop) {
+          el.scrollLeft = 0;
+          el.scrollTop = 0;
+        }
+      }}
+      onContextMenu={handleContextMenu}
       onMouseDown={(e) => {
         // Podczas edycji tekstu klik na płótnie nie może zabrać fokusu ukrytemu polu wejściowemu
         if (activeTextSession) e.preventDefault();
@@ -7911,11 +9329,6 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onDragOver={(e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'copy';
-      }}
-      onDrop={handleDrop}
       onPointerLeave={() => {
         // przy trwającej regulacji pędzla (zablokowany wskaźnik) kursor logicznie zostaje nad płótnem
         if (!adjustRef.current) {
@@ -7923,6 +9336,7 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           setCursorInside(false);
         }
         updateStatusBarPos(null);
+        engine.aiIfExists?.clearHover();
         if (rulerMarkXRef.current && !guideDragRef.current) rulerMarkXRef.current.style.display = 'none';
         if (rulerMarkYRef.current && !guideDragRef.current) rulerMarkYRef.current.style.display = 'none';
         setTransformHoverHandle(null);
@@ -7932,6 +9346,25 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
       className="relative flex-1 min-w-0 h-full overflow-hidden select-none bg-[color:var(--h-6f6f6f,#6f6f6f)] touch-none"
       style={{ cursor: cursorStyleRef.current, backgroundColor: WORKSPACE_COLOR[cfgUi.workspace] }}
     >
+      {activeTool === 'ai-select' && <AiSelectWelcome />}
+      {/* Scena: wszystkie płótna i nakładki; przy obróconym/odbitym widoku obracana przez CSS (patrz core/ViewXform.ts) */}
+      <div
+        data-testid="view-stage"
+        className="absolute"
+        style={
+          rotated
+            ? {
+                left: (rawSize.width - containerSize.width) / 2,
+                top: (rawSize.height - containerSize.height) / 2,
+                width: containerSize.width,
+                height: containerSize.height,
+                transform: `rotate(${viewRot.angle}deg)${viewRot.flip ? ' scaleX(-1)' : ''}`,
+                transformOrigin: '50% 50%',
+                imageRendering: cfgUi.pixelatedZoom > 0 && zoom >= cfgUi.pixelatedZoom ? 'pixelated' : 'auto',
+              }
+            : { inset: 0 }
+        }
+      >
       {/* Struktura płótna: szachownica, rysunek i ramka 1 px */}
       <div
         className="absolute origin-top-left overflow-hidden"
@@ -7943,6 +9376,8 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           ...transparencyStyle(cfgUi, screenLeft, screenTop),
           boxShadow: '0 0 0 1px #222222, 0 12px 36px -4px rgba(0, 0, 0, 0.45)',
           zIndex: 2,
+          // do pierwszego pomiaru widoku płótno nie ma jeszcze poprawnego położenia: nie pokazujemy go przesuniętego
+          visibility: cWidth > 0 && cHeight > 0 ? 'visible' : 'hidden',
         }}
       >
         <canvas
@@ -7953,6 +9388,19 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
           style={{
             width: '100%',
             height: '100%',
+            imageRendering: cfgUi.pixelatedZoom > 0 && zoom >= cfgUi.pixelatedZoom ? 'pixelated' : 'auto',
+          }}
+        />
+        <canvas
+          ref={docPreviewRef}
+          data-testid="doc-preview-canvas"
+          width={engine.width}
+          height={engine.height}
+          className="absolute inset-0 block w-full h-full pointer-events-none"
+          style={{
+            width: '100%',
+            height: '100%',
+            visibility: 'hidden',
             imageRendering: cfgUi.pixelatedZoom > 0 && zoom >= cfgUi.pixelatedZoom ? 'pixelated' : 'auto',
           }}
         />
@@ -7987,16 +9435,38 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         className="absolute inset-0 pointer-events-none z-30"
         style={{ width: '100%', height: '100%' }}
       />
+      </div>
+
+      {/* Warstwa HUD poza sceną: kursor-plusik, lupa pipety i podpisy regulacji pędzla nie obracają się z widokiem */}
+      {rotated && <canvas ref={hudCanvasRef} data-testid="view-hud" className="absolute inset-0 pointer-events-none" style={{ width: '100%', height: '100%', zIndex: 35 }} />}
+
+      {penCorner &&
+        // Okno jest wstawiane poza kontener płótna (do <body>): inaczej dziedziczyłoby kursor narzędzia i widoczny byłby
+        // tylko na polach interaktywnych. Zdarzenia React bąbelkują jednak także z portalu, więc osłona nie
+        // wpuszcza ich do obsługi płótna (kliknięcie przycisku nie może dodać punktu krzywej).
+        createPortal(
+          <div onPointerDown={(e) => e.stopPropagation()} onPointerMove={(e) => e.stopPropagation()} onPointerUp={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
+            <CornerDialog
+              kind={penCorner.kind}
+              dpi={engine.dpi}
+              defaultUnit={unitsRef.current.unit}
+              error={penCornerError}
+              onApply={penApplyCorner}
+              onCancel={() => { setPenCorner(null); setPenCornerError(null); }}
+            />
+          </div>,
+          document.body,
+        )}
 
       {/* Menu rodzaju węzła krzywej (po kliknięciu węzła) */}
       {penMenu && activeVectorBezierSession && activeVectorBezierSession.nodes[penMenu.index] && (() => {
         const sess = activeVectorBezierSession;
         const nd = sess.nodes[penMenu.index];
-        const sp = docToScreen(nd);
-        const cw = containerSize.width || containerRef.current?.clientWidth || 0;
-        const ch = containerSize.height || containerRef.current?.clientHeight || 0;
+        const sp = stageToContainer(docToScreen(nd));
+        const cw = rawSize.width || containerRef.current?.clientWidth || 0;
+        const ch = rawSize.height || containerRef.current?.clientHeight || 0;
         const left = Math.max(4, Math.min(sp.x + 14, cw - 200));
-        const top = Math.max(4, Math.min(sp.y + 14, ch - 140));
+        const top = Math.max(4, Math.min(sp.y + 14, ch - 240));
         const cur = penNodeMode(nd);
         return (
           <div
@@ -8025,6 +9495,31 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
               );
             })}
             <div className="my-1 border-t border-[color:var(--h-333333,#333333)]" />
+            {canRoundNode(sess.nodes, penMenu.index, sess.closed) && (
+              <>
+                <button
+                  type="button"
+                  data-testid="pen-node-fillet"
+                  title="Zastępuje ostry węzeł łukiem o podanym promieniu (jak FILLET w programach CAD)"
+                  onClick={() => penOpenCorner('fillet', penMenu.index)}
+                  className="w-full flex items-center gap-2 px-2 py-1 text-left cursor-pointer hover:bg-[color:var(--h-2a2d2e,#2a2d2e)]"
+                >
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" className="shrink-0"><path d="M2.5 13.5V8a5 5 0 015-5h6" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
+                  <span>Zaokrąglij…</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="pen-node-chamfer"
+                  title="Zastępuje ostry węzeł prostym odcinkiem w podanej odległości od węzła (jak CHAMFER w programach CAD)"
+                  onClick={() => penOpenCorner('chamfer', penMenu.index)}
+                  className="w-full flex items-center gap-2 px-2 py-1 text-left cursor-pointer hover:bg-[color:var(--h-2a2d2e,#2a2d2e)]"
+                >
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" className="shrink-0"><path d="M2.5 13.5V7l4-4h7" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" /></svg>
+                  <span>Zetnij…</span>
+                </button>
+                <div className="my-1 border-t border-[color:var(--h-333333,#333333)]" />
+              </>
+            )}
             {sess.closed && sess.nodes.length >= 3 && (
               <button
                 type="button"
@@ -8076,8 +9571,9 @@ export const CanvasViewport: React.FC<CanvasViewportProps> = ({
         onPaste={handleTextPaste}
         style={{
           position: 'absolute',
-          left: activeTextSession ? docToScreen(activeTextSession.center).x : 0,
-          top: activeTextSession ? docToScreen(activeTextSession.center).y : 0,
+          // przy kursorze, ale zawsze wewnątrz widocznego obszaru (inaczej przeglądarka przewija kontener)
+          left: Math.max(0, Math.min(Math.max(0, rawSize.width - 2), stageToContainer(textCaretScreen() ?? { x: 0, y: 0 }).x)),
+          top: Math.max(0, Math.min(Math.max(0, rawSize.height - 2), stageToContainer(textCaretScreen() ?? { x: 0, y: 0 }).y)),
           width: 2,
           height: 2,
           opacity: 0,

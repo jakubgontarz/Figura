@@ -8,7 +8,7 @@ const DECIMALS: Record<LengthUnit | '%', number> = { px: 0, '%': 2, mm: 2, cm: 3
 const STEP: Record<LengthUnit | '%', number> = { px: 1, '%': 0.01, mm: 0.01, cm: 0.001, in: 0.001 };
 const UNIT_NAME: Record<LengthUnit, string> = { px: 'Piksele', mm: 'mm', cm: 'cm', in: 'cal' };
 
-export const fmtSizeValue = (v: number, unit: LengthUnit | '%'): string => {
+const fmtSizeValue = (v: number, unit: LengthUnit | '%'): string => {
   const k = 10 ** DECIMALS[unit];
   return String(Math.round(v * k) / k).replace('.', ',');
 };

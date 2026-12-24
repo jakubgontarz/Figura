@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { MenuIcon, iconForLabel } from './icons.tsx';
+import { ChevronRight } from 'lucide-react';
 import React, { useState, useRef, useEffect } from 'react';
 
 export interface MenuActionHandlers {
@@ -61,13 +63,16 @@ const ITEM_ON = 'hover:bg-[color:var(--h-007acc,#007acc)] hover:text-white curso
 const ITEM_OFF = 'opacity-40 cursor-default';
 
 /** Lista pozycji menu; podmenu otwierają się z boku po najechaniu (położenie stałe, więc nie są przycinane przez menu). */
-const MenuList: React.FC<{ entries: MenuEntry[]; onDone: () => void }> = ({ entries, onDone }) => (
+const MenuList: React.FC<{ entries: MenuEntry[]; onDone: () => void }> = ({ entries, onDone }) => {
+  // kolumna ikon pojawia się tylko, gdy jakakolwiek pozycja listy ma ikonę (wtedy pozostałe mają puste miejsce)
+  const reserve = entries.some((x) => !('sep' in x) && !x.submenu && !!iconForLabel(x.label)) || entries.some((x) => !('sep' in x) && !!x.submenu && !!iconForLabel(x.label));
+  return (
   <>
     {entries.map((e, i) =>
       'sep' in e ? (
         <div key={i} className="h-[1px] bg-[color:var(--h-333333,#333333)] my-1" />
       ) : e.submenu ? (
-        <SubMenuItem key={i} entry={e} onDone={onDone} />
+        <SubMenuItem key={i} entry={e} onDone={onDone} reserve={reserve} />
       ) : (
         <button
           key={i}
@@ -81,8 +86,8 @@ const MenuList: React.FC<{ entries: MenuEntry[]; onDone: () => void }> = ({ entr
           }}
           className={`${ITEM} ${e.disabled ? ITEM_OFF : ITEM_ON}`}
         >
-          <span className="flex items-center gap-1.5">
-            {e.checked !== undefined && <span className="w-3 text-center">{e.checked ? '✓' : ''}</span>}
+          <span className="flex items-center gap-1.5 whitespace-nowrap">
+            <MenuIcon label={e.label} reserve={reserve} checked={e.checked} />
             {e.label}
           </span>
           {e.hint && <span className="text-[color:var(--h-888888,#888888)] text-[11px]">{e.hint}</span>}
@@ -90,9 +95,10 @@ const MenuList: React.FC<{ entries: MenuEntry[]; onDone: () => void }> = ({ entr
       )
     )}
   </>
-);
+  );
+};
 
-const SubMenuItem: React.FC<{ entry: Extract<MenuEntry, { label: string }>; onDone: () => void }> = ({ entry, onDone }) => {
+const SubMenuItem: React.FC<{ entry: Extract<MenuEntry, { label: string }>; onDone: () => void; reserve?: boolean }> = ({ entry, onDone, reserve = false }) => {
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
   const items = entry.submenu ?? [];
@@ -114,8 +120,8 @@ const SubMenuItem: React.FC<{ entry: Extract<MenuEntry, { label: string }>; onDo
         onClick={open}
         className={`${ITEM} ${entry.disabled ? ITEM_OFF : pos ? 'bg-[color:var(--h-007acc,#007acc)] text-white cursor-pointer' : ITEM_ON}`}
       >
-        <span>{entry.label}</span>
-        <span className="text-[10px]">▶</span>
+        <span className="flex items-center gap-1.5"><MenuIcon label={entry.label} reserve={reserve} />{entry.label}</span>
+        <ChevronRight size={13} className="opacity-80" />
       </button>
       {pos && (
         <div
@@ -129,7 +135,7 @@ const SubMenuItem: React.FC<{ entry: Extract<MenuEntry, { label: string }>; onDo
   );
 };
 
-export const MenuBar: React.FC<MenuBarProps> = ({ handlers, fileMenu, editMenu, layersMenu, imageMenu, viewMenu, selectionMenu }) => {
+export const MenuBar: React.FC<MenuBarProps> = ({ fileMenu, editMenu, layersMenu, imageMenu, viewMenu, selectionMenu }) => {
   const [openMenu, setOpenMenu] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -142,11 +148,6 @@ export const MenuBar: React.FC<MenuBarProps> = ({ handlers, fileMenu, editMenu, 
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
-
-  const handleAction = (action: () => void) => {
-    action();
-    setOpenMenu(null);
-  };
 
   return (
     <div

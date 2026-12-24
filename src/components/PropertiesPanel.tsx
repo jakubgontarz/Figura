@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Select } from './Select.tsx';
 import React, { useState } from 'react';
 import { ChevronLeft, ChevronRight, Link2, Link2Off } from 'lucide-react';
 import { LengthField, UnitLabel } from './Units.tsx';
@@ -40,20 +41,20 @@ export interface PropsApi {
 
 const BIG = 1e6;
 
-const Row: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
+const Row: React.FC<{ label: string; children: React.ReactNode; labelWidth?: number }> = ({ label, children, labelWidth = 34 }) => (
   <div className="flex items-center gap-1.5">
-    <span className="w-[34px] text-[10.5px] text-[color:var(--h-aaaaaa,#aaaaaa)] shrink-0">{label}</span>
+    <span style={{ width: labelWidth }} className="text-[10.5px] text-[color:var(--h-aaaaaa,#aaaaaa)] shrink-0">{label}</span>
     {children}
   </div>
 );
 
 const XY: React.FC<{ x: number; y: number; onChange: (x: number, y: number) => void; xl?: string; yl?: string }> = ({ x, y, onChange, xl = 'X', yl = 'Y' }) => (
   <div className="flex flex-col gap-1">
-    <Row label={xl}>
+    <Row label={xl} labelWidth={14}>
       <LengthField valuePx={x} minPx={-BIG} maxPx={BIG} integerPx={false} onCommitPx={(v) => onChange(v, y)} />
       <UnitLabel />
     </Row>
-    <Row label={yl}>
+    <Row label={yl} labelWidth={14}>
       <LengthField valuePx={y} minPx={-BIG} maxPx={BIG} integerPx={false} onCommitPx={(v) => onChange(x, v)} />
       <UnitLabel />
     </Row>
@@ -126,8 +127,8 @@ const BoxEditor: React.FC<{ label: string; box: { cx: number; cy: number; w: num
     return (
       <div className="flex flex-col gap-2.5 text-xs" data-testid="props-box">
         <div className="text-[11px] text-[color:var(--h-cccccc,#cccccc)] font-semibold">{label}</div>
-        <div className="flex gap-3 items-start">
-          <div title="Punkt odniesienia ramki" className="grid grid-cols-3 gap-[3px] p-1 bg-[color:var(--h-252525,#252525)] border border-[color:var(--h-444444,#444444)] rounded">
+        <div className="flex gap-2 items-start">
+          <div title="Punkt odniesienia ramki" style={{ gridTemplateColumns: 'repeat(3, 14px)' }} className="grid shrink-0 gap-[3px] p-1 bg-[color:var(--h-252525,#252525)] border border-[color:var(--h-444444,#444444)] rounded">
             {[-1, 0, 1].map((ay) =>
               [-1, 0, 1].map((ax) => (
                 <button
@@ -206,7 +207,7 @@ const PathEditor: React.FC<{ desc: Extract<PropsDescriptor, { kind: 'path' }>; a
     <div className="flex flex-col gap-2.5 text-xs" data-testid="props-path">
       <div className="flex items-center gap-1">
         <button type="button" className={btn} disabled={t <= (desc.box ? -1 : 0)} onClick={() => go(t - 1)} title="Poprzedni" data-testid="node-prev"><ChevronLeft size={14} /></button>
-        <select
+        <Select
           value={t}
           onChange={(e) => go(parseInt(e.target.value, 10))}
           data-testid="path-select"
@@ -217,7 +218,7 @@ const PathEditor: React.FC<{ desc: Extract<PropsDescriptor, { kind: 'path' }>; a
           {desc.nodes.map((_, i) => (
             <option key={i} value={i}>{`Punkt ${i + 1}`}</option>
           ))}
-        </select>
+        </Select>
         <button type="button" className={btn} disabled={t >= count - 1} onClick={() => go(t + 1)} title="Następny" data-testid="node-next"><ChevronRight size={14} /></button>
       </div>
       {t < 0 && desc.box && <BoxEditor label="Krzywa" box={desc.box} api={api} />}
@@ -254,7 +255,7 @@ const GuideEditor: React.FC<{ desc: Extract<PropsDescriptor, { kind: 'guide' }>;
       <div className="text-[11px] text-[color:var(--h-cccccc,#cccccc)] font-semibold">Prowadnice obrazu</div>
       <div className="flex items-center gap-1">
         <button type="button" data-testid="guide-prev" title="Poprzednia prowadnica" disabled={idx <= 0} onClick={() => api.selectGuide(desc.guides[idx - 1].id)} className="h-5 px-1.5 flex items-center bg-[color:var(--h-2a2a2a,#2a2a2a)] border border-[color:var(--h-444444,#444444)] rounded text-[color:var(--h-cccccc,#cccccc)] cursor-pointer disabled:opacity-40"><ChevronLeft size={14} /></button>
-      <select
+      <Select
         data-testid="guide-select"
         value={sel?.id ?? ''}
         onChange={(e) => api.selectGuide(e.target.value)}
@@ -264,7 +265,7 @@ const GuideEditor: React.FC<{ desc: Extract<PropsDescriptor, { kind: 'guide' }>;
         {desc.guides.map((g, i) => (
           <option key={g.id} value={g.id}>{name(g, i)}</option>
         ))}
-      </select>
+      </Select>
         <button type="button" data-testid="guide-next" title="Następna prowadnica" disabled={idx >= desc.guides.length - 1} onClick={() => api.selectGuide(desc.guides[idx + 1].id)} className="h-5 px-1.5 flex items-center bg-[color:var(--h-2a2a2a,#2a2a2a)] border border-[color:var(--h-444444,#444444)] rounded text-[color:var(--h-cccccc,#cccccc)] cursor-pointer disabled:opacity-40"><ChevronRight size={14} /></button>
       </div>
       {sel && (

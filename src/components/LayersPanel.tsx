@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { Select } from './Select.tsx';
 import React, { useState, useRef, useEffect, useLayoutEffect } from 'react';
 import {
   ArrowDown,
@@ -113,6 +114,10 @@ interface LayersPanelProps {
   /** Korekcje nieniszczące: dodanie (otwiera okno), edycja, włączenie, usunięcie, przeniesienie (drag and drop), rozwijanie listy. */
   onOpenCorrection: (layerIndex: number, type: CorrectionType, onlyActive: boolean) => void;
   onEditCorrection: (layerIndex: number, id: string) => void;
+  /** Powtórzenie ostatniego filtru / korekcji (bez okna); nazwy null = jeszcze nie użyto */
+  onRepeatEffect: (kind: 'filter' | 'correction') => void;
+  lastFilterName?: string | null;
+  lastCorrectionName?: string | null;
   onToggleCorrection: (layerIndex: number, id: string) => void;
   /** `insertIndex`: pozycja w tablicy docelowej warstwy liczona przed wyjęciem (duża liczba = na koniec) */
   onMoveCorrection: (fromLayerIndex: number, id: string, toLayerIndex: number, insertIndex: number) => void;
@@ -225,6 +230,9 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
   hasSelection,
   onOpenCorrection,
   onEditCorrection,
+  onRepeatEffect,
+  lastFilterName,
+  lastCorrectionName,
   onToggleCorrection,
   onMoveCorrection,
   onToggleCorrectionsExpanded,
@@ -421,7 +429,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
     .filter(({ layer }) => !(layer.groupId && collapsedGroupIds.has(layer.groupId)));
 
   const tabStrip = (
-    <div className="flex items-center border-b border-[color:var(--h-333333,#333333)] mb-2 pb-0.5 shrink-0">
+    <div className="flex items-center border-b border-[color:var(--h-333333,#333333)] mb-2 pb-0.5 shrink-0" data-testid="layers-tabstrip">
       {(['layers', 'channels', 'history'] as const).map((t) => (
         <button
           key={t}
@@ -440,7 +448,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
     return (
       <div className="bg-transparent text-xs select-none flex flex-col flex-1 min-h-0">
         {tabStrip}
-        {channelsContent}
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col pr-1" data-scrollbar-outset="8" data-testid="layers-scroll">{channelsContent}</div>
       </div>
     );
   }
@@ -449,7 +457,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
     return (
       <div className="bg-transparent text-xs select-none flex flex-col flex-1 min-h-0">
         {tabStrip}
-        {historyContent}
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col pr-1" data-scrollbar-outset="8" data-testid="layers-scroll">{historyContent}</div>
       </div>
     );
   }
@@ -457,6 +465,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
   return (
     <div className="bg-transparent text-xs select-none flex flex-col flex-1 min-h-0">
       {tabStrip}
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col pr-1" data-scrollbar-outset="8" data-testid="layers-scroll">
 
       {/* Opcje aktywnej warstwy: Tryb mieszania i Krycie */}
       <div
@@ -465,7 +474,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
         {/* Tryb Mieszania */}
         <div className="flex items-center justify-between gap-1.5 w-full">
           <label className="text-[10.5px] text-[color:var(--h-aaaaaa,#aaaaaa)] shrink-0">Tryb:</label>
-          <select
+          <Select
             value={activeLayer?.blendMode || (activeLayer?.isGroup ? 'PassThrough' : 'SrcOver')}
             onChange={(e) => onChangeBlendMode(activeLayerIndex, e.target.value as SKBlendMode)}
             disabled={!!activeLayer?.isAdjustment}
@@ -479,7 +488,7 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
                 {mode.namePl}
               </option>
             ))}
-          </select>
+          </Select>
         </div>
 
         {/* Suwak Krycia (Opacity) */}
@@ -1269,6 +1278,8 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
         </div>
       </div>
 
+      </div>
+
       {/* Lista rozwijana korekcji (pozycjonowana względem okna, żeby nie była przycinana przez panel boczny) */}
       {corrMenu && (
         <>
@@ -1283,6 +1294,21 @@ export const LayersPanel: React.FC<LayersPanelProps> = ({
               tylko aktywna warstwa
             </label>
             <div className="px-2.5 pb-1 pt-0.5 text-[9.5px] uppercase tracking-wide text-[color:var(--h-777777,#777777)]">{corrMenu.kind === 'filter' ? 'Filtry' : 'Korekcje'}</div>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid={corrMenu.kind === 'filter' ? 'repeat-filter' : 'repeat-correction'}
+              disabled={!(corrMenu.kind === 'filter' ? lastFilterName : lastCorrectionName)}
+              onClick={() => {
+                const kind = corrMenu.kind;
+                setCorrMenu(null);
+                onRepeatEffect(kind === 'filter' ? 'filter' : 'correction');
+              }}
+              className="w-full text-left px-2.5 py-1 text-[11px] text-[color:var(--h-dddddd,#dddddd)] hover:bg-[color:var(--h-10549c,#10549c)] hover:text-white cursor-pointer disabled:opacity-40 disabled:cursor-default disabled:hover:bg-transparent disabled:hover:text-[color:var(--h-dddddd,#dddddd)] border-b border-[color:var(--h-3e3e3e,#3e3e3e)] mb-1"
+            >
+              {corrMenu.kind === 'filter' ? 'Powtórz ostatni filtr' : 'Powtórz ostatnią korekcję'}
+              {(corrMenu.kind === 'filter' ? lastFilterName : lastCorrectionName) ? ` (${corrMenu.kind === 'filter' ? lastFilterName : lastCorrectionName})` : ''}
+            </button>
             {(corrMenu.kind === 'filter' ? FILTER_DEFS : CORRECTION_DEFS).map((d) => (
               <button
                 key={d.type}
