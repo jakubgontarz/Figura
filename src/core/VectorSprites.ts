@@ -14,6 +14,7 @@ import {
   vectorObjectMeta,
 } from './VectorObjects.ts';
 import { markWindowedContext, unmarkWindowedContext } from './VectorRenderer.ts';
+import { diskImageVersion } from './DiskImages.ts';
 
 /**
  * Pamięć podręczna rastrów obiektów wektorowych ("sprite'y").
@@ -66,8 +67,12 @@ let tick = 0;
 
 /** Podpis rastra obiektu: wszystko, co wpływa na rysunek (bez id, nazwy, widoczności i trybu mieszania). */
 function rasterSig(o: VectorObject): string {
-  return JSON.stringify(o, (k, v) => {
-    if (k === 'id' || k === 'name' || k === 'visible' || k === 'blendMode') return undefined;
+  // Obraz z dysku: w obiekcie jest tylko odwołanie do pliku, więc sama treść (JSON) się nie zmienia, gdy plik zmieni się na dysku.
+  // Wersja wczytanej bitmapy wchodzi do podpisu, żeby „Odśwież” nie oddawał starego sprite'a z pamięci podręcznej.
+  const disk = o.kind === 'smart' && o.disk ? `|d${diskImageVersion(o.disk.key)}` : '';
+  return disk + JSON.stringify(o, function (this: unknown, k, v) {
+    // `id` pomijamy tylko na poziomie obiektu: `fillTexture.id` (wzór) wpływa na rysunek
+    if ((k === 'id' && this === o) || k === 'name' || k === 'visible' || k === 'blendMode') return undefined;
     if (typeof v !== 'string' || v.length <= 200) return v;
     // duże ładunki (obiekt inteligentny: PNG / dokument) skracamy do długości i próbki znaków
     let sm = '';

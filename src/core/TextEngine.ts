@@ -21,7 +21,7 @@ export interface TextRun {
   style: TextCharStyle;
 }
 
-export function sameCharStyle(a: TextCharStyle, b: TextCharStyle): boolean {
+function sameCharStyle(a: TextCharStyle, b: TextCharStyle): boolean {
   return (
     a.fontFamily === b.fontFamily &&
     a.fontSize === b.fontSize &&
@@ -179,12 +179,12 @@ function getMeasureCtx(): CanvasRenderingContext2D {
   return measureCtx;
 }
 
-export function effectiveFontSize(style: TextCharStyle): number {
+function effectiveFontSize(style: TextCharStyle): number {
   const base = Math.max(1, style.fontSize);
   return style.script === 'normal' ? base : Math.max(1, base * SCRIPT_SIZE_FACTOR);
 }
 
-export function buildFontString(style: TextCharStyle): string {
+function buildFontString(style: TextCharStyle): string {
   const size = effectiveFontSize(style);
   const fam = GENERIC_FAMILIES.has(style.fontFamily)
     ? style.fontFamily
@@ -256,11 +256,30 @@ export interface LayoutLine {
   endsParagraph: boolean;
 }
 
+/** Litera ułożona na ścieżce: punkt na linii bazowej (środek zaawansowania litery) i kąt obrotu. */
+export interface PlacedGlyph {
+  ch: string;
+  style: TextCharStyle;
+  x: number;
+  y: number;
+  a: number;
+  adv: number;
+  /** indeks znaku w tekście (kursor, zaznaczenie) */
+  i?: number;
+}
+
 export interface TextLayout {
   lines: LayoutLine[];
   height: number;
   length: number;
   letterSpacing: number;
+  /** tekst wzdłuż ścieżki: pojedyncze litery z położeniem i obrotem (zamiast wierszy) */
+  glyphs?: PlacedGlyph[];
+}
+
+/** Szerokość pojedynczej litery (bez odstępu między znakami). */
+export function measureGlyph(ch: string, style: TextCharStyle): number {
+  return measureString(ch, style, 0);
 }
 
 export interface LayoutOptions {
@@ -522,7 +541,7 @@ export function findLineForIndex(layout: TextLayout, index: number): number {
   return Math.max(0, lines.length - 1);
 }
 
-export function indexToX(layout: TextLayout, lineIdx: number, index: number): number {
+function indexToX(layout: TextLayout, lineIdx: number, index: number): number {
   const line = layout.lines[lineIdx];
   if (!line) return 0;
   for (const p of line.pieces) {
@@ -679,6 +698,30 @@ function drawTextMask(
   ctx.textAlign = 'left';
   const ls = layout.letterSpacing;
 
+  if (layout.glyphs) {
+    // tekst wzdłuż ścieżki: każda litera osobno, obrócona o kąt stycznej
+    const stroke = mode === 'stroke' || mode === 'both';
+    const fill = mode === 'fill' || mode === 'both';
+    if (stroke) {
+      ctx.lineWidth = strokeWidth;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.miterLimit = 3;
+    }
+    for (const g of layout.glyphs) {
+      if (g.ch.trim() === '') continue;
+      ctx.save();
+      ctx.translate(g.x, g.y + scriptShiftY(g.style));
+      ctx.rotate(g.a);
+      ctx.font = buildFontString(g.style);
+      if (stroke) ctx.strokeText(g.ch, -g.adv / 2, 0);
+      if (fill) ctx.fillText(g.ch, -g.adv / 2, 0);
+      ctx.restore();
+    }
+    ctx.restore();
+    return;
+  }
+
   if (mode === 'stroke' || mode === 'both') {
     ctx.lineWidth = strokeWidth;
     ctx.lineJoin = 'round';
@@ -757,7 +800,7 @@ function drawTextMask(
  * przezroczystości (brak brudnych podwójnych cieni) oraz pełne wsparcie kanału alfa
  * przy włączonym i wyłączonym wygładzaniu.
  */
-function renderTextRaster(
+export function renderTextRaster(
   targetCtx: CanvasRenderingContext2D,
   layout: TextLayout,
   settings: TextToolSettings,
@@ -909,6 +952,12 @@ export interface RenderTextResult {
  */
 const textRasterMemo = new WeakMap<object, { key: string; canvas: HTMLCanvasElement }>();
 const textCache = new Map<string, { lay: TextLayout; key: string; canvas: HTMLCanvasElement | null; bytes: number }>();
+
+/** Po zmianie zestawu czcionek w systemie: zapomina zmierzone układy i rastry tekstu. */
+export function clearTextCaches(): void {
+  metricsCache.clear();
+  textCache.clear();
+}
 const TEXT_CACHE_BYTES = 96 * 1024 * 1024;
 /** Powyżej tylu pikseli bufora liter rasteryzujemy tylko widoczny wycinek (bez pamięci podręcznej rastra) */
 const BIG_TEXT_PIXELS = 1_500_000;
@@ -993,7 +1042,11 @@ export function renderVectorText(
   ictx.imageSmoothingQuality = 'high';
 
   const isAxisAligned = Math.abs(angle) < 0.001;
-  ictx.translate(isAxisAligned ? Math.round(cx) : cx, isAxisAligned ? Math.round(cy) : cy);
+  // Zaokrąglenie położenia środka do pikseli DOKUMENTU liczone w układzie bezwzględnym (nie względem okna): w trybie
+  // wektorowym ox/oy okna są ułamkowe (rx0/s), więc zaokrąglanie `cx` zależało od kafelka i tekst skakał o piksel dokumentu.
+  const cxs = isAxisAligned ? Math.round(center.x) - ox : cx;
+  const cys = isAxisAligned ? Math.round(center.y) - oy : cy;
+  ictx.translate(cxs, cys);
   ictx.rotate(angle);
 
   let tx = -width / 2 + inset - pad;
@@ -1006,8 +1059,8 @@ export function renderVectorText(
   if (!layout && bufW * bufH > BIG_TEXT_PIXELS) {
     const cs = Math.cos(angle);
     const sn = Math.sin(angle);
-    const Tx = isAxisAligned ? Math.round(cx) : cx;
-    const Ty = isAxisAligned ? Math.round(cy) : cy;
+    const Tx = cxs;
+    const Ty = cys;
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;

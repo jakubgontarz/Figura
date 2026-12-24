@@ -10,8 +10,6 @@ export interface CorrectionPreset {
 
 const KEY = 'figura.correctionPresets.v1';
 
-type Store = Partial<Record<CorrectionType, CorrectionPreset[]>>;
-
 /**
  * Dopasowuje zapisane parametry do aktualnego kształtu parametrów domyślnych: pola obce są pomijane,
  * brakujące i błędne zastępują wartości domyślne. Dzięki temu preset zapisany w starszej wersji nie psuje okna.

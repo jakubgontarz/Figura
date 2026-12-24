@@ -309,6 +309,7 @@ function distanceCap(st: LayerStyles, sc: number): number {
 /** Stylizacje na GPU; piksele `d` (RGBA, proste kolory) zapisywane w miejscu. */
 export function gpuApplyStyles(d: Uint8ClampedArray, w: number, h: number, st: LayerStyles, fx: StyleFx, inner = false): boolean {
   if (!stylesActive(st) || w <= 0 || h <= 0) return true;
+  if (styleOn(st, 'patternOverlay')) return false; // wzór liczy procesor
   const g = kitGl();
   if (!g) return false;
   const sc = fx.scale || 1;
@@ -375,6 +376,7 @@ function run(g: GL, d: Uint8ClampedArray, w: number, h: number, st: LayerStyles,
 export function gpuStylesInSession(st: LayerStyles, w: number, h: number, fx: StyleFx): boolean {
   if (!gpuSessionActive()) return false;
   if (!stylesActive(st)) return true;
+  if (styleOn(st, 'patternOverlay')) return false; // wzór liczy procesor
   const g = kitGl();
   if (!g) return false;
   const sc = fx.scale || 1;
@@ -394,6 +396,7 @@ export function gpuStylesInSession(st: LayerStyles, w: number, h: number, fx: St
 /** Czy stylizacje da się policzyć w sesji GPU dla okna o rozmiarze w x h (bez wykonywania). */
 export function gpuStylesFit(st: LayerStyles, w: number, h: number, scale: number): boolean {
   if (!stylesActive(st)) return true;
+  if (styleOn(st, 'patternOverlay')) return false; // wzór liczy procesor
   if (w * h < 4096 || w > kitMaxTex() || h > kitMaxTex()) return false;
   return distanceCap(st, scale || 1) <= MAX_CAP;
 }

@@ -19,7 +19,7 @@ import { getCanvasCompositeOperation } from './types.ts';
  */
 
 /** Dłuższy bok miniatury w pikselach ekranu. */
-export const NAV_MAX = 320;
+const NAV_MAX = 320;
 
 interface Reduced {
   div: number;

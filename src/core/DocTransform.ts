@@ -55,7 +55,7 @@ export function orthoGeom(oldW: number, oldH: number, op: LayerTransformOp): Doc
 }
 
 /** Przelicza punkt (w miejscu) ze starego układu współrzędnych dokumentu na nowy. */
-export function mapDocPoint(g: DocGeom, p: SKPoint): void {
+function mapDocPoint(g: DocGeom, p: SKPoint): void {
   const x = p.x;
   const y = p.y;
   if (g.kind === 'scale') {
@@ -77,14 +77,14 @@ export function mapDocPoint(g: DocGeom, p: SKPoint): void {
 }
 
 /** Współczynnik długości (grubości, promienie, rozmiary): średnia geometryczna skal przy skalowaniu nierównomiernym. */
-export function lengthScale(g: DocGeom): number {
+function lengthScale(g: DocGeom): number {
   return g.kind === 'scale' ? Math.sqrt(g.sx * g.sy) : 1;
 }
 
 const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
 
 /** Kierunek zapisany jako kąt matematyczny w stopniach (0° = w prawo, rośnie przeciwnie do ruchu wskazówek zegara na ekranie). */
-export function mapAngleDeg(g: DocGeom, a: number): number {
+function mapAngleDeg(g: DocGeom, a: number): number {
   if (g.kind === 'canvas') return a;
   if (g.kind === 'scale') {
     if (g.sx === g.sy) return a;
@@ -109,7 +109,7 @@ function wrapDeg(a: number, signed: boolean): number {
 }
 
 /** Środek efektu w % wymiarów dokumentu po przekształceniu. */
-export function mapCentrePct(g: DocGeom, cx: number, cy: number): { x: number; y: number } {
+function mapCentrePct(g: DocGeom, cx: number, cy: number): { x: number; y: number } {
   const p = { x: (cx / 100) * g.oldW, y: (cy / 100) * g.oldH };
   mapDocPoint(g, p);
   return { x: Math.round((p.x / g.newW) * 10000) / 100, y: Math.round((p.y / g.newH) * 10000) / 100 };
@@ -157,6 +157,11 @@ export function remapVectorObject(o: VectorObject, g: DocGeom): VectorObject {
         sp(n.hin);
         sp(n.hout);
       }
+      for (const h of c.holes ?? []) for (const n of h) {
+        sp(n);
+        sp(n.hin);
+        sp(n.hout);
+      }
       c.settings.strokeWidth *= s;
       break;
     case 'shape':
@@ -178,6 +183,15 @@ export function remapVectorObject(o: VectorObject, g: DocGeom): VectorObject {
       if (c.settings.padding) c.settings.padding *= s;
       c.fallback.fontSize *= s;
       for (const r of c.runs) r.style.fontSize *= s;
+      if (c.path) {
+        for (const n of c.path.nodes) {
+          sp(n);
+          sp(n.hin);
+          sp(n.hout);
+        }
+        c.path.offset *= s;
+        c.path.gap *= s;
+      }
       break;
   }
   // kąt ramki przy nierównomiernym rozciągnięciu: obraz osi lokalnej X
@@ -197,6 +211,8 @@ const LENGTH_PARAMS: Partial<Record<CorrectionType, [string, number, number][]>>
   gaussianBlur: [['radius', 0.1, 100]],
   motionBlur: [['distance', 1, 300]],
   sharpen: [['radius', 0.1, 50]],
+  highPass: [['radius', 0.1, 100]],
+  median: [['radius', 1, 30]],
   pixelate: [['size', 2, 200]],
   emboss: [['height', 1, 20]],
   findEdges: [['thickness', 1, 5]],

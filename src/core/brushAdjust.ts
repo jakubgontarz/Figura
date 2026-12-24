@@ -11,19 +11,19 @@ import type { ToolType } from './types.ts';
  *  [ ]                                       rozmiar (proporcjonalnie)
  *  Shift + [ ]                               twardość ±10
  */
-export const BRUSH_ADJUST_TOOLS: ToolType[] = ['brush', 'eraser', 'correction-brush', 'color-replace', 'stamp', 'deform'];
+const BRUSH_ADJUST_TOOLS: ToolType[] = ['brush', 'eraser', 'correction-brush', 'color-replace', 'stamp', 'deform', 'patch'];
 
 export const isBrushAdjustTool = (t: ToolType): boolean => BRUSH_ADJUST_TOOLS.includes(t);
 
-/** Przezroczystość (alfa koloru głównego) działa we wszystkich narzędziach pędzlowych, choć nazywa się różnie (patrz niżej). */
-export const supportsOpacity = (t: ToolType): boolean => isBrushAdjustTool(t);
+/** Krycie (alfa koloru głównego) działa we wszystkich narzędziach pędzlowych, choć nazywa się różnie (patrz niżej). */
+export const supportsOpacity = (t: ToolType): boolean => isBrushAdjustTool(t) && t !== 'patch';
 
-/** Nazwa parametru w danym narzędziu: tak jak na jego pasku opcji (Intensywność, Krycie) lub w panelu kolorów (Przezroczystość). */
+/** Nazwa parametru w danym narzędziu: tak jak na jego pasku opcji (Intensywność, Krycie) lub w panelu kolorów (Krycie). */
 export const paramLabel = (p: BrushParam, tool: ToolType): string => {
   if (p !== 'opacity') return PARAM_LABEL[p];
   if (tool === 'correction-brush' || tool === 'deform') return 'Intensywność';
   if (tool === 'stamp') return 'Krycie';
-  return 'Przezroczystość';
+  return 'Krycie';
 };
 
 export type BrushParam = 'size' | 'hardness' | 'spacing' | 'opacity';
@@ -36,10 +36,10 @@ export interface BrushAdjustFns {
   opacity?: (v: number) => number;
 }
 
-export const SIZE_MIN = 1;
-export const SIZE_MAX = 2000;
-export const SPACING_MIN = 1;
-export const SPACING_MAX = 500;
+const SIZE_MIN = 1;
+const SIZE_MAX = 2000;
+const SPACING_MIN = 1;
+const SPACING_MAX = 500;
 
 export const clampSize = (v: number) => Math.max(SIZE_MIN, Math.min(SIZE_MAX, Math.round(v)));
 export const clampPct = (v: number) => Math.max(0, Math.min(100, Math.round(v)));
@@ -61,15 +61,17 @@ export const pctToAlpha = (p: number) => Math.round((clampPct(p) / 100) * 255);
 
 /** Dostępne osie danej warstwy w danym narzędziu: [poziomo, pionowo]. */
 export const axesFor = (tool: ToolType, layer: 1 | 2): [BrushParam | null, BrushParam | null] => {
+  // Łatka ma rozmiar i twardość (miękkość brzegu wypełnienia), bez odstępów i krycia
+  if (tool === 'patch') return layer === 1 ? ['size', 'hardness'] : [null, null];
   if (layer === 1) return ['size', 'hardness'];
   return ['spacing', supportsOpacity(tool) ? 'opacity' : null];
 };
 
-export const PARAM_LABEL: Record<BrushParam, string> = {
+const PARAM_LABEL: Record<BrushParam, string> = {
   size: 'Rozmiar',
   hardness: 'Twardość',
   spacing: 'Odstępy',
-  opacity: 'Przezroczystość',
+  opacity: 'Krycie',
 };
 
 export const formatParam = (p: BrushParam, v: number): string => (p === 'size' ? `${v} px` : `${v}%`);

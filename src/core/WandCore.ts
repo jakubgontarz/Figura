@@ -9,6 +9,70 @@
  * w głównym wątku i w wątku roboczym (WandWorker.ts).
  */
 
+import type { WandMetric } from './types.ts';
+
+/**
+ * Odległość koloru piksela od koloru piksela startowego w wybranej metodzie, znormalizowana do 0..1 (porównywana z
+ * tolerancją/100). Dla wszystkich metod poza `alpha` brana jest większa z odległości metody i różnicy alfy, żeby przezroczyste
+ * piksele nie były mylone z kolorowymi. Odcień jest kołowy (0..180° → 0..1); gdy któryś z pikseli jest szary (brak odcienia),
+ * odległość wynosi 0 (oba szare) albo 1 (jeden szary).
+ * @param startIdx indeks (w bajtach) piksela startowego w `data`
+ */
+export function makeMetricDist(data: Uint8ClampedArray | Uint8Array, startIdx: number, metric: WandMetric): (p: number) => number {
+  const r0 = data[startIdx];
+  const g0 = data[startIdx + 1];
+  const b0 = data[startIdx + 2];
+  const a0 = data[startIdx + 3];
+  const scalar = (r: number, g: number, b: number): number => {
+    switch (metric) {
+      case 'luma': return 0.299 * r + 0.587 * g + 0.114 * b;
+      case 'value': return r > g ? (r > b ? r : b) : g > b ? g : b;
+      case 'chroma': return (r > g ? (r > b ? r : b) : g > b ? g : b) - (r < g ? (r < b ? r : b) : g < b ? g : b);
+      case 'saturation': {
+        const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
+        const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
+        return mx === 0 ? 0 : ((mx - mn) / mx) * 255;
+      }
+      case 'red': return r;
+      case 'green': return g;
+      case 'blue': return b;
+      default: return 0;
+    }
+  };
+  if (metric === 'alpha') return (p) => Math.abs(data[p + 3] - a0) / 255;
+  if (metric === 'hue') {
+    const hueOf = (r: number, g: number, b: number): number => {
+      const mx = r > g ? (r > b ? r : b) : g > b ? g : b;
+      const mn = r < g ? (r < b ? r : b) : g < b ? g : b;
+      const c = mx - mn;
+      if (c < 6) return -1; // praktycznie szary: brak odcienia
+      let h: number;
+      if (mx === r) h = ((g - b) / c + 6) % 6;
+      else if (mx === g) h = (b - r) / c + 2;
+      else h = (r - g) / c + 4;
+      return h / 6; // 0..1
+    };
+    const h0 = hueOf(r0, g0, b0);
+    return (p) => {
+      const da = Math.abs(data[p + 3] - a0) / 255;
+      const h = hueOf(data[p], data[p + 1], data[p + 2]);
+      let dh: number;
+      if (h0 < 0 || h < 0) dh = h0 < 0 && h < 0 ? 0 : 1;
+      else {
+        const d = Math.abs(h - h0);
+        dh = Math.min(d, 1 - d) * 2;
+      }
+      return dh > da ? dh : da;
+    };
+  }
+  const f0 = scalar(r0, g0, b0);
+  return (p) => {
+    const d = Math.abs(scalar(data[p], data[p + 1], data[p + 2]) - f0) / 255;
+    const da = Math.abs(data[p + 3] - a0) / 255;
+    return d > da ? d : da;
+  };
+}
+
 // Liczby zapisane jako wielokrotności 0,5 (kontury z maski) formatujemy z tabeli - dużo szybciej niż String(number)
 const HALF_STR: string[] = [];
 function fmtNum(v: number): string {
@@ -42,9 +106,9 @@ export function ringsToPathString(rings: Float64Array[]): string {
 /** Margines (w pikselach) po bokach maski różdżki; wielokrotność 4, żeby kolumna x leżała na granicy słowa 32-bitowego. */
 export const WAND_PAD = 4;
 
-export const TRACE_NEXT = new Int8Array(16 * 4).fill(-1);
-export const TRACE_SLOT = new Uint8Array(16 * 4);
-export const TRACE_START = new Int8Array(16 * 2).fill(-1);
+const TRACE_NEXT = new Int8Array(16 * 4).fill(-1);
+const TRACE_SLOT = new Uint8Array(16 * 4);
+const TRACE_START = new Int8Array(16 * 2).fill(-1);
 (() => {
   const T = 0, R = 1, B = 2, L = 3;
   const defs: Record<number, number[][]> = {
@@ -172,7 +236,8 @@ export function floodSelect(
   sy: number,
   tolerance: number,
   global: boolean,
-  allow: Uint8Array | null = null
+  allow: Uint8Array | null = null,
+  metric: WandMetric = 'rgb'
 ): FloodResult {
   const startIdx = (sy * w + sx) * 4;
   const targetR = data[startIdx];
@@ -180,6 +245,9 @@ export function floodSelect(
   const targetB = data[startIdx + 2];
   const targetA = data[startIdx + 3];
   const maxDist = (tolerance / 100) * 441.67;
+  // Inne metody niż RGB: odległość znormalizowana 0..1 (patrz makeMetricDist)
+  const md = metric === 'rgb' ? null : makeMetricDist(data, startIdx, metric);
+  const maxF = tolerance / 100 + 1e-9;
   // Porównanie kwadratów zamiast pierwiastka; tylko tuż przy progu rozstrzyga dokładny pierwiastek.
   // Pracujemy na 4*d2 (liczba całkowita: 4*(dr^2+dg^2+db^2) + da^2), co jest dokładnym przeskalowaniem d2 o potęgę dwójki.
   const maxD2 = maxDist * maxDist;
@@ -208,7 +276,7 @@ export function floodSelect(
         const dg = data[p + 1] - targetG;
         const db = data[p + 2] - targetB;
         const da = data[p + 3] - targetA;
-        if (inTol4(4 * (dr * dr + dg * dg + db * db) + da * da)) {
+        if (md !== null ? md(p) <= maxF : inTol4(4 * (dr * dr + dg * dg + db * db) + da * da)) {
           wandMask[row + x] = 255;
           count++;
           if (x < bMinX) bMinX = x;
@@ -232,7 +300,7 @@ export function floodSelect(
       const dg = data[pi + 1] - targetG;
       const db = data[pi + 2] - targetB;
       const da = data[pi + 3] - targetA;
-      const ok = inTol4(4 * (dr * dr + dg * dg + db * db) + da * da);
+      const ok = md !== null ? md(pi) <= maxF : inTol4(4 * (dr * dr + dg * dg + db * db) + da * da);
       wandMask[mi] = ok ? 2 : 1;
       return ok;
     };
@@ -420,7 +488,8 @@ export function bucketAlphaOfFlood(
   sx: number,
   sy: number,
   tolerance: number,
-  antiAlias: boolean
+  antiAlias: boolean,
+  metric: WandMetric = 'rgb'
 ): BucketAlpha | null {
   if (f.bMaxX < f.bMinX || f.bMaxY < f.bMinY) return null;
   const bw = f.bMaxX - f.bMinX + 1;
@@ -433,6 +502,8 @@ export function bucketAlphaOfFlood(
   const tB = data[startIdx + 2];
   const tA = data[startIdx + 3];
   const grade = antiAlias && maxDist > 0;
+  const md = metric === 'rgb' ? null : makeMetricDist(data, startIdx, metric);
+  const maxF = tolerance / 100;
   const lo = maxDist * 0.75;
   const lo4 = 4 * lo * lo;
   for (let y = 0; y < bh; y++) {
@@ -441,7 +512,13 @@ export function bucketAlphaOfFlood(
     let p = ((f.bMinY + y) * w + f.bMinX) * 4;
     for (let x = 0; x < bw; x++, p += 4) {
       if (f.mask[mrow + x] !== 255) continue;
-      if (grade) {
+      if (grade && md !== null) {
+        const dist = md(p);
+        if (dist > maxF * 0.75) {
+          alpha[orow + x] = Math.max(1, Math.round((1 - (dist - maxF * 0.75) / (maxF * 0.25)) * 255));
+          continue;
+        }
+      } else if (grade) {
         const dr = data[p] - tR;
         const dg = data[p + 1] - tG;
         const db = data[p + 2] - tB;

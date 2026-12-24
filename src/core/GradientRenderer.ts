@@ -5,6 +5,7 @@
 
 import type { GradientPreviewParams } from './GraphicEngine.ts';
 import { getCtxWindow } from './VectorRenderer.ts';
+import { parseColor } from './Styles.ts';
 
 interface Lut {
   r: Uint8Array;
@@ -44,12 +45,30 @@ function getLut(params: GradientPreviewParams): Lut {
     a: new Uint8Array(1024),
     packed: new Uint32Array(1024),
   };
+  // Własny gradient: kolory z punktów (jak w „Nakładce gradientu”), krycie całości z krycia koloru głównego
+  const stops = params.settings.stops && params.settings.stops.length >= 2
+    ? [...params.settings.stops].sort((a, b) => a.pos - b.pos).map((s) => ({ p: Math.max(0, Math.min(1, s.pos / 100)), c: parseColor(s.color), a: Math.max(0, Math.min(1, s.alpha / 100)) }))
+    : null;
+  let seg = 0;
   for (let k = 0; k < 1024; k++) {
     const frac = k / 1023;
-    lut.r[k] = Math.round(c0.r + (c1.r - c0.r) * frac);
-    lut.g[k] = Math.round(c0.g + (c1.g - c0.g) * frac);
-    lut.b[k] = Math.round(c0.b + (c1.b - c0.b) * frac);
-    lut.a[k] = Math.round(c0.a + (c1.a - c0.a) * frac);
+    if (stops) {
+      const t = params.settings.reverse ? 1 - frac : frac;
+      if (k === 0 || params.settings.reverse) seg = 0;
+      while (seg < stops.length - 2 && t > stops[seg + 1].p) seg++;
+      const lo = stops[seg], hi = stops[seg + 1];
+      const f = t <= lo.p ? 0 : t >= hi.p || hi.p === lo.p ? 1 : (t - lo.p) / (hi.p - lo.p);
+      const m = params.primary.a / 255;
+      lut.r[k] = Math.round((lo.c[0] + (hi.c[0] - lo.c[0]) * f) * 255);
+      lut.g[k] = Math.round((lo.c[1] + (hi.c[1] - lo.c[1]) * f) * 255);
+      lut.b[k] = Math.round((lo.c[2] + (hi.c[2] - lo.c[2]) * f) * 255);
+      lut.a[k] = Math.round((lo.a + (hi.a - lo.a) * f) * m * 255);
+    } else {
+      lut.r[k] = Math.round(c0.r + (c1.r - c0.r) * frac);
+      lut.g[k] = Math.round(c0.g + (c1.g - c0.g) * frac);
+      lut.b[k] = Math.round(c0.b + (c1.b - c0.b) * frac);
+      lut.a[k] = Math.round(c0.a + (c1.a - c0.a) * frac);
+    }
     lut.packed[k] = IS_LITTLE_ENDIAN
       ? ((lut.a[k] << 24) | (lut.b[k] << 16) | (lut.g[k] << 8) | lut.r[k]) >>> 0
       : ((lut.r[k] << 24) | (lut.g[k] << 16) | (lut.b[k] << 8) | lut.a[k]) >>> 0;

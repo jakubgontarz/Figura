@@ -22,7 +22,7 @@
 type GL = WebGL2RenderingContext;
 
 /** Bok strony atlasu w pikselach. */
-export const POOL_PAGE = 1024;
+const POOL_PAGE = 1024;
 /** Największa liczba stron w jednym kawałku (tablicy tekstur). Stały „stride” adresu slotu. */
 const MAX_PAGES = 32;
 /** Głębokość kolejnych kawałków: małe dokumenty nie płacą za duży kawałek, duże dorastają do ~1,1 GiB. */
@@ -165,9 +165,12 @@ export class SparseSurface {
     g.pixelStorei(g.UNPACK_ROW_LENGTH, 0);
     g.pixelStorei(g.UNPACK_SKIP_PIXELS, 0);
     g.pixelStorei(g.UNPACK_SKIP_ROWS, 0);
+    g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 0);
+    g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
     const r0 = this.rowMin;
     const r1 = this.rowMax;
-    g.texSubImage2D(g.TEXTURE_2D, 0, 0, r0, this.cols, r1 - r0 + 1, g.RGBA_INTEGER, g.INT, this.table, r0 * this.cols * 4);
+    // fragment tablicy jako osobny widok (bez parametru srcOffset, który sterowniki obsługują różnie)
+    g.texSubImage2D(g.TEXTURE_2D, 0, 0, r0, this.cols, r1 - r0 + 1, g.RGBA_INTEGER, g.INT, this.table.subarray(r0 * this.cols * 4, (r1 + 1) * this.cols * 4));
     this.rowMin = Infinity;
     this.rowMax = -1;
   }
@@ -203,6 +206,8 @@ export class TilePool {
   public readonly lastUsed: Int32Array;
   private readonly cap: number;
   private dummy: WebGLTexture | null = null;
+  /** Bufor roboczy do kopiowania wycinków (patrz `upload`). */
+  private scratch: Uint8Array | null = null;
   private limit: number;
   /** liczba zajętych slotów */
   public live = 0;
@@ -474,21 +479,32 @@ vec4 srcTexel(ivec2 q) {
     const inPage = inChunk - page * this.spp;
     const sx = (inPage % this.pageTiles) * this.ts;
     const sy = Math.floor(inPage / this.pageTiles) * this.ts;
+    // Wycinek większego bufora (`rowLength` / `skip*`) kopiujemy do ciągłego bufora kafelka w JS, zamiast polegać na
+    // UNPACK_ROW_LENGTH / UNPACK_SKIP_* przy texSubImage3D: te parametry bywają źle obsługiwane przez sterowniki
+    // (zwłaszcza kart zintegrowanych w WebView2), co kończyło się kafelkami wgranymi z przesuniętych miejsc.
+    let src: Uint8Array;
+    if (rowLength) {
+      const need = w * h * 4;
+      if (!this.scratch || this.scratch.length < need) this.scratch = new Uint8Array(need);
+      const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      for (let y = 0; y < h; y++) {
+        const from = ((skipY + y) * rowLength + skipX) * 4;
+        this.scratch.set(bytes.subarray(from, from + w * 4), y * w * 4);
+      }
+      src = this.scratch.subarray(0, need);
+    } else {
+      src = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    }
     g.bindTexture(g.TEXTURE_2D_ARRAY, this.chunks[c].tex);
     g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
+    g.pixelStorei(g.UNPACK_ROW_LENGTH, 0);
+    g.pixelStorei(g.UNPACK_SKIP_PIXELS, 0);
+    g.pixelStorei(g.UNPACK_SKIP_ROWS, 0);
+    g.pixelStorei(g.UNPACK_SKIP_IMAGES, 0);
+    g.pixelStorei(g.UNPACK_IMAGE_HEIGHT, 0);
     g.pixelStorei(g.UNPACK_FLIP_Y_WEBGL, 0);
     g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0);
-    if (rowLength) {
-      g.pixelStorei(g.UNPACK_ROW_LENGTH, rowLength);
-      g.pixelStorei(g.UNPACK_SKIP_PIXELS, skipX);
-      g.pixelStorei(g.UNPACK_SKIP_ROWS, skipY);
-    }
-    g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, sx, sy, page, w, h, 1, g.RGBA, g.UNSIGNED_BYTE, data);
-    if (rowLength) {
-      g.pixelStorei(g.UNPACK_ROW_LENGTH, 0);
-      g.pixelStorei(g.UNPACK_SKIP_PIXELS, 0);
-      g.pixelStorei(g.UNPACK_SKIP_ROWS, 0);
-    }
+    g.texSubImage3D(g.TEXTURE_2D_ARRAY, 0, sx, sy, page, w, h, 1, g.RGBA, g.UNSIGNED_BYTE, src);
   }
 
   /** Zwalnia wszystkie tekstury (kontekst nadal żywy) albo tylko zapomina o nich (kontekst utracony). */

@@ -6,6 +6,7 @@
 import { Layer } from './Layer.ts';
 import type { TileGrid } from './TileGrid.ts';
 import {
+  BrushParams,
   BrushSettings,
   ColorReplaceSettings,
   CorrectionBrushSettings,
@@ -18,7 +19,22 @@ import {
   SKRectI,
   StampSettings,
   getCanvasCompositeOperation,
+  brushCompositeOperation,
 } from './types.ts';
+import { symmetry, buildSymmetry, applyXf, applyXfAngle, type SymmetryXf } from './Symmetry.ts';
+import { DabInput, DabSpec, TipRenderer, isPlainParams, isStampParams, mulberry32, paintSoftDisc, paramsReach, resolveDabs, stepFor, usesColorJitter } from './BrushTip.ts';
+
+/** Próbka wskaźnika: nacisk i nachylenie 0..1 (mysz = 1 i 0), czas w ms (do prędkości). */
+export interface BrushSample {
+  pressure?: number;
+  tilt?: number;
+  t?: number;
+  /** Kierunek ruchu wskaźnika tuż przed pociągnięciem (rad): kąt „podążający” od pierwszej odbitki */
+  dir?: number;
+}
+
+/** Punkt pociągnięcia z danymi dynamiki: nacisk, nachylenie, prędkość (0..1). */
+type StrokePt = SKPoint & { p?: number; tl?: number; v?: number };
 
 export interface StrokeResult {
   dirtyRect: SKRectI;
@@ -43,9 +59,29 @@ export class BrushEngine {
   public isStamp: boolean = false;
   public isDeform: boolean = false;
 
-  private strokePoints: SKPoint[] = [];
+  private strokePoints: StrokePt[] = [];
+  // Zaawansowany pędzel (końcówka, dynamika): null = zwykły okrągły pędzel, stara szybka ścieżka
+  private advParams: BrushParams | null = null;
+  private tips = new TipRenderer();
+  private rng: () => number = Math.random;
+  private strokeDist = 0;
+  private curStep = 1;
+  private dirAngle = 0;
+  private dirInit = false;
+  private ropePt: SKPoint | null = null;
+  private lastRaw: { x: number; y: number; t: number } | null = null;
+  private speedEma = 0;
+  private readonly dabIn: DabInput = { pressure: 1, tilt: 0, speed: 0, dir: 0, dist: 0, n: 0 };
+  /** Licznik odbitek (pieczątki „po kolei”): rośnie przez całą sesję, więc kolejne kliknięcia dają kolejne pieczątki */
+  private dabCount = 0;
+  private readonly dabBuf: DabSpec[] = [];
   private lastDabPoint: SKPoint | null = null;
   private residualDistance: number = 0;
+  /** Symetria bieżącego pociągnięcia (przekształcenia bez tożsamości; puste = wyłączona), patrz `core/Symmetry.ts` */
+  private symXfs: SymmetryXf[] = [];
+  private readonly symDab: DabSpec = { x: 0, y: 0, size: 1, hardness: 1, roundness: 1, angle: 0, alpha: 1, dh: 0, ds: 0, dl: 0, stamp: -1 };
+  /** Obszar zajęty przez odbicia od ostatniego `symReset` (współrzędne dokumentu, bez przycinania do płótna) */
+  private symAcc = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
 
   public strokeCanvas: HTMLCanvasElement;
   public strokeCtx: CanvasRenderingContext2D;
@@ -131,13 +167,24 @@ export class BrushEngine {
     point: SKPoint,
     layer: Layer,
     settings: BrushSettings,
-    isEraser: boolean = false
+    isEraser: boolean = false,
+    sample?: BrushSample
   ): StrokeResult {
     const isMaskMode = layer.grayView || (layer.editMask && !!layer.maskGrid);
     const effectiveIsEraser = isEraser && !isMaskMode;
     this.isDrawing = true;
     this.isEraser = effectiveIsEraser;
-    this.strokePoints = [{ ...point }, { ...point }];
+    const p0: StrokePt = { ...point, p: sample?.pressure ?? 1, tl: sample?.tilt ?? 0, v: 0 };
+    this.strokePoints = [p0, { ...p0 }];
+    this.advParams = settings.params && !isPlainParams(settings.params) ? settings.params : null;
+    this.rng = mulberry32((Math.random() * 4294967296) >>> 0);
+    this.strokeDist = 0;
+    this.dirAngle = sample?.dir ?? 0;
+    this.dirInit = sample?.dir !== undefined;
+    this.ropePt = { ...point };
+    this.lastRaw = { x: point.x, y: point.y, t: sample?.t ?? 0 };
+    this.speedEma = 0;
+    this.curStep = 1;
     this.lastDabPoint = { ...point };
     this.residualDistance = 0;
     let effSettings = settings;
@@ -155,11 +202,13 @@ export class BrushEngine {
         color: { r: lum, g: lum, b: lum, a: c.a },
       };
     }
+    // blokada przezroczystości dotyczy tylko zwykłego rysowania na pikselach warstwy (nie gumki ani maski)
+    if (effSettings.lockAlpha && (isEraser || isMaskMode)) effSettings = { ...effSettings, lockAlpha: false };
     this.activeBrushSettings = { ...effSettings };
 
     this.ensureBufferSize(layer.tileGrid.width, layer.tileGrid.height);
 
-    const pad = Math.max(2, Math.ceil(effSettings.size / 2) + 2);
+    const pad = this.dabPad(effSettings);
     this.strokeDirtyRect = this.clampRectToCanvas(
       point.x - pad,
       point.y - pad,
@@ -169,8 +218,11 @@ export class BrushEngine {
       layer.tileGrid.height
     );
 
-    this.stampOnStrokeBuffer(point.x, point.y, effSettings);
-    if (!effectiveIsEraser) this.snapStrokeColor(this.strokeDirtyRect, effSettings);
+    this.symXfs = buildSymmetry(symmetry.get());
+    this.symReset();
+    this.emitDab(point.x, point.y, effSettings, p0, p0, 0, this.dirAngle);
+    this.strokeDirtyRect = this.unionRect(this.strokeDirtyRect, this.symTake(layer.tileGrid.width, layer.tileGrid.height));
+    if (!effectiveIsEraser && !this.colorVaries()) this.snapStrokeColor(this.strokeDirtyRect, effSettings);
 
     return {
       dirtyRect: this.strokeDirtyRect,
@@ -182,12 +234,34 @@ export class BrushEngine {
     point: SKPoint,
     layer: Layer,
     settings: BrushSettings,
-    isEraser: boolean = false
+    isEraser: boolean = false,
+    sample?: BrushSample
   ): StrokeResult {
     const isMaskMode = layer.grayView || (layer.editMask && !!layer.maskGrid);
     const effectiveIsEraser = isEraser && !isMaskMode;
     if (!this.isDrawing || this.strokePoints.length === 0 || !this.lastDabPoint) {
-      return this.beginStroke(point, layer, settings, effectiveIsEraser);
+      return this.beginStroke(point, layer, settings, effectiveIsEraser, sample);
+    }
+
+    // Prędkość z surowych próbek wskaźnika (przed stabilizacją)
+    const raw = this.lastRaw;
+    if (raw && sample?.t !== undefined && sample.t > raw.t) {
+      const v = Math.hypot(point.x - raw.x, point.y - raw.y) / (sample.t - raw.t);
+      this.speedEma = this.speedEma * 0.7 + Math.min(1, v / 2.5) * 0.3;
+    }
+    this.lastRaw = { x: point.x, y: point.y, t: sample?.t ?? raw?.t ?? 0 };
+
+    // Stabilizacja: „lina” o długości zależnej od ustawienia; pędzel podąża za wskaźnikiem dopiero po jej napięciu
+    const ap0 = this.advParams;
+    if (ap0 && ap0.smoothing > 0 && this.ropePt) {
+      const rope = ap0.smoothing * 0.5;
+      const dx = point.x - this.ropePt.x, dy = point.y - this.ropePt.y;
+      const dd = Math.hypot(dx, dy);
+      if (dd > rope) {
+        const k = (dd - rope) / dd;
+        this.ropePt = { x: this.ropePt.x + dx * k, y: this.ropePt.y + dy * k };
+      }
+      point = this.ropePt;
     }
 
     const prevPoint = this.strokePoints[this.strokePoints.length - 1];
@@ -199,13 +273,19 @@ export class BrushEngine {
       };
     }
 
-    this.strokePoints.push({ ...point });
+    const pt: StrokePt = { ...point, p: sample?.pressure ?? 1, tl: sample?.tilt ?? 0, v: this.speedEma };
+    this.strokePoints.push(pt);
 
     const effSettings = this.activeBrushSettings ?? settings;
     const size = Math.max(1, effSettings.size);
-    const stepDistance = Math.max(0.5, size * (Math.max(1, effSettings.spacing) / 100));
+    const ap = this.advParams;
+    const stepDistance = ap
+      ? stepFor(size, effSettings.spacing, ap, pt.p ?? 1, { speed: pt.v, tilt: pt.tl, dist: this.strokeDist })
+      : Math.max(0.5, size * (Math.max(1, effSettings.spacing) / 100));
+    this.curStep = stepDistance;
 
     let segmentDirty: SKRectI;
+    this.symReset();
 
     if (!effSettings.antiAliasing || this.strokePoints.length < 4) {
       const pA = this.strokePoints[this.strokePoints.length - 2];
@@ -221,7 +301,8 @@ export class BrushEngine {
       segmentDirty = this.interpolateCatmullRomSegment(p0, p1, p2, p3, stepDistance, effSettings, layer.tileGrid.width, layer.tileGrid.height);
     }
 
-    if (!effectiveIsEraser) this.snapStrokeColor(segmentDirty, effSettings);
+    segmentDirty = this.unionRect(segmentDirty, this.symTake(layer.tileGrid.width, layer.tileGrid.height));
+    if (!effectiveIsEraser && !this.colorVaries()) this.snapStrokeColor(segmentDirty, effSettings);
 
     if (segmentDirty.width > 0 && segmentDirty.height > 0) {
       if (this.strokeDirtyRect && this.strokeDirtyRect.width > 0 && this.strokeDirtyRect.height > 0) {
@@ -249,8 +330,8 @@ export class BrushEngine {
   }
 
   private interpolateStraightSegment(
-    p0: SKPoint,
-    p1: SKPoint,
+    p0: StrokePt,
+    p1: StrokePt,
     stepDistance: number,
     settings: BrushSettings,
     canvasWidth: number,
@@ -259,8 +340,9 @@ export class BrushEngine {
     const dx = p1.x - p0.x;
     const dy = p1.y - p0.y;
     const dist = Math.hypot(dx, dy);
+    const segDir = Math.atan2(dy, dx);
 
-    const pad = Math.max(2, Math.ceil(settings.size / 2) + 2);
+    const pad = this.dabPad(settings);
     const minX = Math.min(p0.x, p1.x) - pad;
     const minY = Math.min(p0.y, p1.y) - pad;
     const maxX = Math.max(p0.x, p1.x) + pad;
@@ -287,7 +369,7 @@ export class BrushEngine {
         const t = d / dist;
         const stampX = p0.x + dx * t;
         const stampY = p0.y + dy * t;
-        this.stampOnStrokeBuffer(stampX, stampY, settings);
+        this.emitDab(stampX, stampY, settings, p0, p1, t, segDir);
         this.lastDabPoint = { x: stampX, y: stampY };
         d += stepDistance;
       }
@@ -298,16 +380,16 @@ export class BrushEngine {
   }
 
   private interpolateCatmullRomSegment(
-    p0: SKPoint,
-    p1: SKPoint,
-    p2: SKPoint,
-    p3: SKPoint,
+    p0: StrokePt,
+    p1: StrokePt,
+    p2: StrokePt,
+    p3: StrokePt,
     stepDistance: number,
     settings: BrushSettings,
     canvasWidth: number,
     canvasHeight: number
   ): SKRectI {
-    const pad = Math.max(2, Math.ceil(settings.size / 2) + 2);
+    const pad = this.dabPad(settings);
     let minX = Math.min(p1.x, p2.x) - pad;
     let minY = Math.min(p1.y, p2.y) - pad;
     let maxX = Math.max(p1.x, p2.x) + pad;
@@ -353,7 +435,7 @@ export class BrushEngine {
         const stampX = prevPt.x + (curX - prevPt.x) * segT;
         const stampY = prevPt.y + (curY - prevPt.y) * segT;
 
-        this.stampOnStrokeBuffer(stampX, stampY, settings);
+        this.emitDab(stampX, stampY, settings, p1, p2, (i - 1 + segT) / numSubSteps, Math.atan2(curY - prevPt.y, curX - prevPt.x));
         this.lastDabPoint = { x: stampX, y: stampY };
 
         minX = Math.min(minX, stampX - pad);
@@ -369,6 +451,98 @@ export class BrushEngine {
     }
 
     return this.clampRectToCanvas(minX, minY, maxX, maxY, canvasWidth, canvasHeight);
+  }
+
+  /** Margines (px) wokół odbitki: zwykły pędzel to promień, zaawansowany uwzględnia kształt i rozrzut. */
+  private dabPad(settings: BrushSettings): number {
+    const ap = this.advParams;
+    if (!ap) return Math.max(2, Math.ceil(settings.size / 2) + 2);
+    return Math.max(2, Math.ceil((settings.size / 2) * paramsReach(ap) + (settings.size * ap.scatter) / 100) + 3);
+  }
+
+  private symReset(): void {
+    const a = this.symAcc;
+    a.minX = a.minY = Infinity;
+    a.maxX = a.maxY = -Infinity;
+  }
+
+  /** Zapamiętuje obszar odbitki-odbicia (środek mx,my, margines pad). */
+  private symNote(mx: number, my: number, pad: number): void {
+    const a = this.symAcc;
+    if (mx - pad < a.minX) a.minX = mx - pad;
+    if (my - pad < a.minY) a.minY = my - pad;
+    if (mx + pad > a.maxX) a.maxX = mx + pad;
+    if (my + pad > a.maxY) a.maxY = my + pad;
+  }
+
+  /** Obszar odbić od ostatniego `symReset`, przycięty do płótna (pusty, gdy symetria nic nie narysowała). */
+  private symTake(w: number, h: number): SKRectI {
+    const a = this.symAcc;
+    if (!(a.maxX > a.minX)) return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+    return this.clampRectToCanvas(a.minX, a.minY, a.maxX, a.maxY, w, h);
+  }
+
+  private unionRect(a: SKRectI | null, b: SKRectI): SKRectI {
+    if (!a || a.width <= 0 || a.height <= 0) return b;
+    if (b.width <= 0 || b.height <= 0) return a;
+    const left = Math.min(a.left, b.left), top = Math.min(a.top, b.top);
+    const right = Math.max(a.right, b.right), bottom = Math.max(a.bottom, b.bottom);
+    return { left, top, right, bottom, width: right - left, height: bottom - top };
+  }
+
+  /** Jedna odbitka w kroku pociągnięcia: zwykły pędzel stempluje po staremu, zaawansowany przez dynamikę i `TipRenderer`. */
+  private emitDab(x: number, y: number, s: BrushSettings, a: StrokePt, b: StrokePt, f: number, dir: number): void {
+    const ap = this.advParams;
+    const sym = this.symXfs;
+    const cw0 = this.strokeCanvas.width, ch0 = this.strokeCanvas.height;
+    if (!ap) {
+      this.stampOnStrokeBuffer(x, y, s);
+      if (sym.length > 0) {
+        const pad = this.dabPad(s);
+        for (const t of sym) {
+          const [mx, my] = applyXf(t, x, y, cw0 / 2, ch0 / 2);
+          this.stampOnStrokeBuffer(mx, my, s);
+          this.symNote(mx, my, pad);
+        }
+      }
+      return;
+    }
+    // kierunek: wygładzony, żeby kąt „podążający” nie drżał przy drobnych ruchach ręki
+    if (!this.dirInit) {
+      this.dirAngle = dir;
+      this.dirInit = true;
+    } else {
+      this.dirAngle += Math.atan2(Math.sin(dir - this.dirAngle), Math.cos(dir - this.dirAngle)) * 0.5;
+    }
+    const inp = this.dabIn;
+    const lerp = (u: number | undefined, v: number | undefined, d = 0) => (u ?? d) + ((v ?? d) - (u ?? d)) * f;
+    inp.pressure = lerp(a.p, b.p, 1);
+    inp.tilt = lerp(a.tl, b.tl);
+    inp.speed = lerp(a.v, b.v);
+    inp.dir = this.dirAngle;
+    inp.dist = this.strokeDist;
+    inp.n = this.dabCount;
+    const n = resolveDabs(x, y, s.size, s.antiAliasing ? s.hardness / 100 : 1, ap, inp, this.rng, this.dabBuf);
+    this.dabCount += n;
+    const cw = this.strokeCanvas.width, ch = this.strokeCanvas.height;
+    for (let i = 0; i < n; i++) {
+      const d = this.dabBuf[i];
+      const rr = (d.size / 2) * paramsReach(ap) + 2;
+      if (!(d.x + rr < 0 || d.x - rr > cw || d.y + rr < 0 || d.y - rr > ch)) this.tips.draw(this.strokeCtx, d, ap, s.color);
+      // symetria: te same odbitki (ten sam rozmiar, kąt odbity i obrócony tak jak punkt) w obrazach względem środka dokumentu
+      for (const t of sym) {
+        const sd = this.symDab;
+        Object.assign(sd, d);
+        const [mx, my] = applyXf(t, d.x, d.y, cw / 2, ch / 2);
+        sd.x = mx;
+        sd.y = my;
+        sd.angle = applyXfAngle(t, d.angle);
+        if (mx + rr < 0 || mx - rr > cw || my + rr < 0 || my - rr > ch) continue;
+        this.tips.draw(this.strokeCtx, sd, ap, s.color);
+        this.symNote(mx, my, rr + 1);
+      }
+    }
+    this.strokeDist += this.curStep;
   }
 
   private discSpriteKey = '';
@@ -413,6 +587,13 @@ export class BrushEngine {
    * właściwej, co daje ziarno i odchylony kolor. Alfa nie zależy od koloru, więc wystarczy po każdym odcinku pociągnięcia
    * nadpisać kolor jednym zaokrągleniem: tryb source-atop z pełnym kolorem daje kolor * alfa, a alfę zostawia bez zmian.
    */
+  /** Odchylenie koloru odbitek: bufor nie może być sprowadzany z powrotem do jednego koloru pędzla. */
+  private colorVaries(): boolean {
+    const ap = this.advParams;
+    if (!ap) return false;
+    return usesColorJitter(ap) || (isStampParams(ap) && ap.stamp.color === 'original');
+  }
+
   public snapStrokeColor(rect: SKRectI, settings: BrushSettings): void {
     if (rect.width <= 0 || rect.height <= 0) return;
     const ctx = this.strokeCtx;
@@ -471,51 +652,7 @@ export class BrushEngine {
       }
     } else {
       ctx.imageSmoothingEnabled = true;
-      const radius = Math.max(0.5, size / 2);
-      const h = Math.max(0, Math.min(1, settings.hardness / 100));
-
-      if (h >= 0.99) {
-        ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
-        ctx.beginPath();
-        ctx.arc(rawX, rawY, radius, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (h <= 0.5) {
-        const exponent = 2.8 - (h / 0.5) * 1.8;
-        const grad = ctx.createRadialGradient(rawX, rawY, 0, rawX, rawY, radius);
-
-        const numStops = 12;
-        for (let i = 0; i <= numStops; i++) {
-          const u = i / numStops;
-          const alpha = Math.pow(Math.max(0, 1 - u), exponent);
-          grad.addColorStop(u, `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
-        }
-
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(rawX, rawY, radius, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        const coreRatio = (h - 0.5) / 0.5;
-        const grad = ctx.createRadialGradient(rawX, rawY, 0, rawX, rawY, radius);
-
-        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 1)`);
-        if (coreRatio > 0.01) {
-          grad.addColorStop(Math.min(0.99, coreRatio), `rgba(${r}, ${g}, ${b}, 1)`);
-        }
-
-        const numStops = 8;
-        for (let i = 1; i <= numStops; i++) {
-          const t = i / numStops;
-          const u = coreRatio + t * (1 - coreRatio);
-          const alpha = Math.pow(Math.max(0, 1 - t), 1.3);
-          grad.addColorStop(Math.min(1.0, u), `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`);
-        }
-
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(rawX, rawY, radius, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      paintSoftDisc(ctx, rawX, rawY, Math.max(0.5, size / 2), Math.max(0, Math.min(1, settings.hardness / 100)), { r, g, b });
     }
 
     ctx.restore();
@@ -563,6 +700,10 @@ export class BrushEngine {
 
     this.strokeDirtyRect = null;
     this.activeBrushSettings = null;
+    this.advParams = null;
+    this.symXfs = [];
+    this.ropePt = null;
+    this.lastRaw = null;
 
     if (dirty && before.length > 0) {
       return { dirtyRect: dirty, before, after };
@@ -607,7 +748,8 @@ export class BrushEngine {
   ): void {
     const alphaNorm = settings.color.a / 255;
     const blendMode: SKBlendMode = isEraser ? 'Clear' : settings.blendMode;
-    const compositeOp = getCanvasCompositeOperation(blendMode);
+    const lock = !!settings.lockAlpha && !isEraser;
+    const compositeOp = brushCompositeOperation(blendMode, lock);
 
     // Jeśli aktywne jest zaznaczenie, zamaskuj bufor pociągnięcia
     let sourceCanvas: HTMLCanvasElement = this.strokeCanvas;
@@ -616,6 +758,11 @@ export class BrushEngine {
     }
 
     const affectedTiles = layer.tileGrid.getTilesIntersectingRect(dirty);
+    let origAlpha: Map<unknown, Uint8ClampedArray> | null = null;
+    if (lock && blendMode !== 'SrcOver') {
+      origAlpha = new Map();
+      for (const t of affectedTiles) origAlpha.set(t, t.ctx.getImageData(0, 0, t.width, t.height).data.slice());
+    }
 
     for (const tile of affectedTiles) {
       tile.ctx.save();
@@ -637,6 +784,15 @@ export class BrushEngine {
       }
 
       tile.ctx.restore();
+      if (lock && blendMode !== 'SrcOver' && origAlpha) {
+        // inne tryby mieszania powiększają krycie: przywracamy alfę sprzed pociągnięcia
+        const o = origAlpha.get(tile);
+        if (o) {
+          const img = tile.ctx.getImageData(0, 0, tile.width, tile.height);
+          for (let i = 3; i < img.data.length; i += 4) img.data[i] = o[i];
+          tile.ctx.putImageData(img, 0, 0);
+        }
+      }
       tile.hasContent = true;
       tile.isDirty = true;
     }
@@ -1699,6 +1855,7 @@ export class BrushEngine {
   ): StrokeResult {
     this.isDrawing = true;
     this.isStamp = true;
+    this.isEraser = false; // po gumce zostawałby tryb „Clear”: podgląd pieczątki czyściłby obraz
     this.strokePoints = [{ ...point }, { ...point }];
     this.lastDabPoint = { ...point };
     this.residualDistance = 0;

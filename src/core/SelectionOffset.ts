@@ -37,7 +37,7 @@ function edt1d(f: Float32Array, n: number, v: Int32Array, z: Float32Array, out: 
 }
 
 /** Kwadraty odległości euklidesowej każdego piksela od najbliższego piksela, dla którego `zero[i]` jest prawdą. */
-export function squaredDistance(zero: Uint8Array, w: number, h: number): Float32Array {
+function squaredDistance(zero: Uint8Array, w: number, h: number): Float32Array {
   const g = new Float32Array(w * h);
   for (let i = 0; i < g.length; i++) g[i] = zero[i] ? 0 : INF;
   const n = Math.max(w, h);
@@ -100,5 +100,30 @@ export function offsetAlpha(alpha: Uint8Array | Uint8ClampedArray, w: number, h:
       if (a < out[i]) out[i] = a;
     }
   }
+  return out;
+}
+
+/**
+ * Obramowanie (Zaznacz > Obramowanie): pas o szerokości `width` px leżący na krawędzi zaznaczenia, po `width / 2` z każdej
+ * strony (jak w Photoshopie). Pas = (rozszerzenie o width/2) bez (zmniejszenia o width/2).
+ */
+export function borderAlpha(alpha: Uint8Array | Uint8ClampedArray, w: number, h: number, width: number): Uint8ClampedArray {
+  const half = Math.max(0.5, width / 2);
+  const outer = offsetAlpha(alpha, w, h, half);
+  const inner = offsetAlpha(alpha, w, h, -half);
+  const out = new Uint8ClampedArray(alpha.length);
+  for (let i = 0; i < out.length; i++) out[i] = Math.min(outer[i], 255 - inner[i]);
+  return out;
+}
+
+/**
+ * Wygładzenie maski po rozmyciu (`blurred` = ta sama maska rozmyta gaussowsko o sigma = `radius`): próg w połowie krycia
+ * zaokrągla ostre narożniki i wygładza ząbki o skali promienia, usuwa drobne wysepki i zalepia drobne dziury.
+ * Rampa o szerokości ok. 1 px zostawia gładką krawędź.
+ */
+export function thresholdBlurred(blurred: Uint8Array | Uint8ClampedArray, radius: number): Uint8ClampedArray {
+  const k = Math.max(1, 2.5 * radius) / 255;
+  const out = new Uint8ClampedArray(blurred.length);
+  for (let i = 0; i < out.length; i++) out[i] = Math.round(255 * Math.max(0, Math.min(1, 0.5 + (blurred[i] - 127.5) * k)));
   return out;
 }

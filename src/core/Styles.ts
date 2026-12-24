@@ -17,6 +17,7 @@
  */
 
 import type { FxContext } from './Filters.ts';
+import { DEFAULT_TEXTURE_ID, textureExactSize, texturePixels } from './Textures.ts';
 
 export type StyleBlend =
   | 'normal'
@@ -56,7 +57,8 @@ export type StyleKind =
   | 'bevel'
   | 'satin'
   | 'colorOverlay'
-  | 'gradientOverlay';
+  | 'gradientOverlay'
+  | 'patternOverlay';
 
 /** Kolejność i nazwy na liście okna. */
 export const STYLE_LIST: { kind: StyleKind; name: string }[] = [
@@ -69,6 +71,7 @@ export const STYLE_LIST: { kind: StyleKind; name: string }[] = [
   { kind: 'satin', name: 'Satyna' },
   { kind: 'colorOverlay', name: 'Nakładka koloru' },
   { kind: 'gradientOverlay', name: 'Nakładka gradientu' },
+  { kind: 'patternOverlay', name: 'Nakładka tekstury' },
 ];
 
 export interface StyleBase {
@@ -178,6 +181,18 @@ export interface GradientOverlayStyle extends StyleBase {
   align: 'layer' | 'document';
 }
 
+/** Nakładka tekstury: wzór wbudowany (kolor `fg` na tle `bg`, puste = przezroczyste) albo tekstura użytkownika (własne kolory). */
+export interface PatternOverlayStyle extends StyleBase {
+  blend: StyleBlend;
+  opacity: number;
+  id: string;
+  scale: number;
+  angle: number;
+  fg: string;
+  bg: string;
+  align: 'layer' | 'document';
+}
+
 export interface LayerStyles {
   /** Wspólne oko na pasku warstwy: ukrywa wszystkie stylizacje warstwy. */
   visible: boolean;
@@ -193,6 +208,7 @@ export interface LayerStyles {
   satin: SatinStyle;
   colorOverlay: ColorOverlayStyle;
   gradientOverlay: GradientOverlayStyle;
+  patternOverlay: PatternOverlayStyle;
 }
 
 export function defaultStyles(): LayerStyles {
@@ -239,6 +255,7 @@ export function defaultStyles(): LayerStyles {
       reverse: false,
       align: 'layer',
     },
+    patternOverlay: { ...b, blend: 'normal', opacity: 100, id: DEFAULT_TEXTURE_ID, scale: 100, angle: 0, fg: '#000000', bg: '', align: 'layer' },
   };
 }
 
@@ -1012,6 +1029,37 @@ export function applyLayerStyles(d: Uint8ClampedArray, w: number, h: number, st:
         const li = Math.max(0, Math.min(255, Math.round(clamp01(t) * 255))) * 4;
         const sa = lut[li + 3] * a * op;
         if (sa > 0.0005) paint(S, i, lut[li], lut[li + 1], lut[li + 2], sa, x.blend);
+      }
+    }
+  }
+  if (styleOn(st, 'patternOverlay')) {
+    const x = st.patternOverlay;
+    const tex = texturePixels({ id: x.id, scale: x.scale, angle: 0, fg: x.fg, bg: x.bg }, sc);
+    if (tex) {
+      const lb = x.align === 'layer' && fx.layerBounds ? fx.layerBounds : { x0: 0, y0: 0, x1: fx.docW, y1: fx.docH };
+      const th = (x.angle * Math.PI) / 180;
+      const co = Math.cos(th);
+      const si = Math.sin(th);
+      const op = clamp01(x.opacity / 100);
+      const { w: tw, h: tH, data: td } = tex;
+      const ex = textureExactSize({ id: x.id, scale: x.scale, angle: 0, fg: x.fg, bg: x.bg }, sc)!;
+      const kx = tw / ex.w;
+      const ky = tH / ex.h;
+      for (let y = 0; y < h; y++) {
+        const py = (fx.docY0 + (y + 0.5) / sc - lb.y0) * sc;
+        for (let xx = 0; xx < w; xx++) {
+          const i = y * w + xx;
+          const a = OA[i];
+          if (a <= 0) continue;
+          const px = (fx.docX0 + (xx + 0.5) / sc - lb.x0) * sc;
+          let u = Math.floor((px * co + py * si) * kx) % tw;
+          let v = Math.floor((-px * si + py * co) * ky) % tH;
+          if (u < 0) u += tw;
+          if (v < 0) v += tH;
+          const ti = (v * tw + u) * 4;
+          const sa = (td[ti + 3] / 255) * a * op;
+          if (sa > 0.0005) paint(S, i, td[ti] / 255, td[ti + 1] / 255, td[ti + 2] / 255, sa, x.blend);
+        }
       }
     }
   }

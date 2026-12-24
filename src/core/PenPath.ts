@@ -157,6 +157,22 @@ export function tracePenPath(
   if (isClosed) ctx.closePath();
 }
 
+/** Pętle krzywej zamkniętej (zewnętrzna, potem otwory) ułożone do wypełnienia regułą niezerową: otwory biegną przeciwnie do zewnętrznej. */
+export function pathRings(nodes: PenNode[], holes: PenNode[][] | undefined): PenNode[][] {
+  const out = [nodes];
+  if (!holes || holes.length === 0) return out;
+  const outer = penSignedArea(nodes) >= 0 ? 1 : -1;
+  for (const h of holes) out.push(h.length > 2 && (penSignedArea(h) >= 0 ? 1 : -1) === outer ? reversePenNodes(h) : h);
+  return out;
+}
+
+/** Ścieżka Path2D krzywej zamkniętej z jej otworami (do wypełnienia i trafiania). */
+export function pathWithHoles(nodes: PenNode[], holes: PenNode[][] | undefined): Path2D {
+  const path = new Path2D();
+  for (const ring of pathRings(nodes, holes)) tracePenPath(path, ring, true);
+  return path;
+}
+
 // ---------- Edycja węzłów ----------
 
 const round = (v: number) => Math.round(v);
@@ -307,6 +323,8 @@ export function removeNode(nodes: PenNode[], i: number): PenNode[] {
 // ---------- Geometria krzywej ----------
 
 export function bezierPoint(s: PenSegment, t: number): SKPoint {
+  // odcinek prosty (uchwyty w węzłach) ma punkt dokładnie na prostej, bo sześcian z uchwytami w końcach jest nierównomierny (t ≠ położenie)
+  if (s.straight) return { x: s.a.x + (s.b.x - s.a.x) * t, y: s.a.y + (s.b.y - s.a.y) * t };
   const u = 1 - t;
   const w0 = u * u * u;
   const w1 = 3 * u * u * t;
@@ -409,6 +427,24 @@ export function penCurveBounds(nodes: PenNode[], closed: boolean): { x0: number;
     for (let k = 1; k < 24; k++) add(bezierPoint(seg, k / 24));
   }
   return { x0, y0, x1, y1 };
+}
+
+/** Pole ze znakiem wielokąta o wierzchołkach w węzłach (znak = kierunek obiegu; uchwyty pomijane). */
+export function penSignedArea(nodes: PenNode[]): number {
+  let a = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    const p = nodes[i];
+    const q = nodes[(i + 1) % nodes.length];
+    a += p.x * q.y - q.x * p.y;
+  }
+  return a / 2;
+}
+
+/** Ta sama krzywa przebiegana w przeciwnym kierunku (węzły w odwrotnej kolejności, uchwyty zamienione miejscami). */
+export function reversePenNodes(nodes: PenNode[]): PenNode[] {
+  return cloneNodes(nodes)
+    .reverse()
+    .map((n) => ({ x: n.x, y: n.y, hin: n.hout, hout: n.hin }));
 }
 
 /** Przekształca wszystkie punkty krzywej (węzły i uchwyty) funkcją punktu. */

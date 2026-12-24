@@ -80,7 +80,7 @@ export function renderExportSource(engine: GraphicEngine, scope: ExportScope): H
 }
 
 /** Skaluje obraz do `w`×`h` z wygładzaniem; duże zmniejszenia robi etapami (połowienie), żeby uniknąć aliasingu. */
-export function resampleCanvas(src: HTMLCanvasElement, w: number, h: number): HTMLCanvasElement {
+function resampleCanvas(src: HTMLCanvasElement, w: number, h: number): HTMLCanvasElement {
   w = Math.max(1, Math.round(w));
   h = Math.max(1, Math.round(h));
   if (w === src.width && h === src.height) return src;
@@ -153,7 +153,7 @@ function pngChunk(type: string, data: Uint8Array): Uint8Array {
 }
 
 /** Wstawia do PNG znaczniki rozdzielczości (pHYs) i, opcjonalnie, przestrzeni barw sRGB. */
-export function pngWithMeta(png: Uint8Array, dpi: number, srgb: boolean): Uint8Array {
+function pngWithMeta(png: Uint8Array, dpi: number, srgb: boolean): Uint8Array {
   // sygnatura (8) + IHDR (4 długość + 4 typ + 13 danych + 4 CRC)
   const insertAt = 8 + 25;
   const extra: Uint8Array[] = [];
@@ -177,7 +177,7 @@ export function pngWithMeta(png: Uint8Array, dpi: number, srgb: boolean): Uint8A
 }
 
 /** Ustawia gęstość (punkty na cal) w nagłówku JFIF; gdy go brak, dodaje nowy. */
-export function jpegWithDpi(jpg: Uint8Array, dpi: number): Uint8Array {
+function jpegWithDpi(jpg: Uint8Array, dpi: number): Uint8Array {
   const d = Math.max(1, Math.min(65535, Math.round(dpi)));
   const hasJfif = jpg[2] === 0xff && jpg[3] === 0xe0 && jpg[6] === 0x4a && jpg[7] === 0x46 && jpg[8] === 0x49 && jpg[9] === 0x46;
   if (hasJfif) {
@@ -198,7 +198,7 @@ export function jpegWithDpi(jpg: Uint8Array, dpi: number): Uint8Array {
 }
 
 /** 24-bitowy BMP (bez przezroczystości: obraz musi mieć już tło). */
-export function encodeBmp(canvas: HTMLCanvasElement, dpi: number): Uint8Array {
+function encodeBmp(canvas: HTMLCanvasElement, dpi: number): Uint8Array {
   const w = canvas.width;
   const h = canvas.height;
   const rowBytes = Math.ceil((w * 3) / 4) * 4;

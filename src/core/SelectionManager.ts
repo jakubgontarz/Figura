@@ -330,6 +330,26 @@ export class SelectionManager {
     if (this.maskPath) c.fill(this.maskPath, 'evenodd');
   }
 
+  /**
+   * Prostokąt opisany na zaznaczeniu do wyświetlenia (rozmiar na pasku stanu). Zaznaczenie z opisem wektorowym (np. wynik
+   * różdżki) ma kontur po krawędziach pikseli, więc prostokąt wychodzi z samej geometrii, bez rasteryzacji maski na całym
+   * płótnie i skanu jej pikseli (setki ms na dużym obrazie przy każdej zmianie tolerancji lub przesunięciu uchwytu).
+   */
+  public getSelectionBoundsFast(): SKRectI | null {
+    if (!this.hasActiveSelection) return null;
+    if (this.geomPolyCount() > 0 && !this.lazyXform && !this.ringsLazy) {
+      const b = this.getContourBounds();
+      if (b) {
+        const left = Math.max(0, Math.floor(b.x0 + 1e-6));
+        const top = Math.max(0, Math.floor(b.y0 + 1e-6));
+        const right = Math.min(this.width, Math.ceil(b.x1 - 1e-6));
+        const bottom = Math.min(this.height, Math.ceil(b.y1 - 1e-6));
+        if (right > left && bottom > top) return { left, top, right, bottom, width: right - left, height: bottom - top };
+      }
+    }
+    return this.getSelectionBounds();
+  }
+
   public getSelectionBounds(): SKRectI | null {
     if (!this.hasActiveSelection) return null;
     const w = this.width;
@@ -917,10 +937,39 @@ export class SelectionManager {
   }
 
   /**
+   * Zaznaczenie bez opisu wektorowego (np. po Zaznacz > Rozszerz / zmniejsz, po wtopieniu krawędzi, z kanału) istnieje tylko
+   * jako maska rastrowa. Operacje logiczne na figurach wektorowych widziałyby je jako puste (dodawanie zastępowałoby, a
+   * odejmowanie i część wspólna kasowałyby wszystko), więc nową figurę rysujemy na tymczasowym płótnie i łączymy z maską pikselowo.
+   * Zwraca true, gdy tak zrobiono.
+   */
+  private combineOntoRasterMask(geom: MultiPolygon, mode: SelectionCombineMode): boolean {
+    if (!this.hasActiveSelection || this.geomPolyCount() > 0) return false;
+    const temp = document.createElement('canvas');
+    temp.width = this.width;
+    temp.height = this.height;
+    const tctx = temp.getContext('2d')!;
+    const path = new Path2D();
+    for (const poly of geom) {
+      for (const ring of poly) {
+        ring.forEach(([x, y], i) => (i === 0 ? path.moveTo(x, y) : path.lineTo(x, y)));
+        path.closePath();
+      }
+    }
+    tctx.fillStyle = '#ffffff';
+    tctx.fill(path, 'evenodd');
+    this.maskPending = false;
+    this.boundsCache = undefined;
+    this.visPath = null;
+    this.combineTempMask(temp, mode, 0, 0);
+    return true;
+  }
+
+  /**
    * To samo co combineVectorGeometry, ale dla geometrii płaskiej: tryby bez operacji logicznych
    * (zastąp, dodaj do pustego) nie przechodzą przez tablice par ani polygon-clipping.
    */
   private combineFlatGeometry(geom: FlatGeom, mode: SelectionCombineMode): void {
+    if (mode !== 'replace' && this.combineOntoRasterMask(flatToPairs(geom), mode)) return;
     const empty = this.geomPolyCount() === 0;
     if (mode === 'replace' || (empty && (mode === 'add' || mode === 'invert'))) {
       this.setFlat(geom);
@@ -937,6 +986,8 @@ export class SelectionManager {
     const geomAsMulti: MultiPolygon = Array.isArray(newGeom[0]?.[0]?.[0])
       ? (newGeom as MultiPolygon)
       : ([newGeom] as MultiPolygon);
+
+    if (mode !== 'replace' && this.combineOntoRasterMask(geomAsMulti, mode)) return;
 
     if (mode === 'replace') {
       this.activeMultiPoly = geomAsMulti;
@@ -1301,7 +1352,7 @@ export class SelectionManager {
     const targetA = data[startIdx + 3];
     const targetKey = (((targetA << 24) | (targetB << 16) | (targetG << 8) | targetR) >>> 0);
     const isGlobal = settings.wandMode === 'global';
-    const sig = dataKey === undefined ? null : `${dataKey}|${settings.wandMode}|${settings.feather}|${settings.mode}`;
+    const sig = dataKey === undefined ? null : `${dataKey}|${settings.wandMode}|${settings.wandMetric ?? 'rgb'}|${settings.feather}|${settings.mode}`;
 
     // Ten sam obszar co poprzednio (zaznaczenie nietknięte od ostatniej różdżki)?
     const last = this.wandLast;
@@ -1312,7 +1363,7 @@ export class SelectionManager {
 
     const w = this.width;
     const h = this.height;
-    const flood = floodSelect(data, w, h, sx, sy, settings.tolerance, isGlobal);
+    const flood = floodSelect(data, w, h, sx, sy, settings.tolerance, isGlobal, null, settings.wandMetric ?? 'rgb');
     const wandMask = flood.mask;
     const ms = flood.ms;
     const count = flood.count;
@@ -1372,6 +1423,37 @@ export class SelectionManager {
     const crop = cropOfFlood(flood);
     this.applyWandResult(crop, crop ? pixelGeomOfCrop(crop) : [], settings.mode);
     remember();
+  }
+
+  /**
+   * Wynik z zewnętrznego źródła (Zaznaczenie AI) z piórkowaniem: maska rastrowa rozmyta tak samo jak w różdżce
+   * (odtwarza gałąź `feather > 0` z `applyMagicWand`, ale z gotowego `WandCrop`).
+   */
+  public applyWandCropFeathered(crop: WandCrop | null, settings: SelectionSettings): void {
+    const region = crop ? this.featherRegion(crop.x, crop.y, crop.x + crop.w, crop.y + crop.h, settings.feather) : { x: 0, y: 0, w: 1, h: 1 };
+    const tempCanvas = document.createElement('canvas');
+    tempCanvas.width = region.w;
+    tempCanvas.height = region.h;
+    const tctx = tempCanvas.getContext('2d')!;
+    const img = tctx.createImageData(region.w, region.h);
+    const m32 = new Uint32Array(img.data.buffer);
+    if (crop) {
+      for (let y = 0; y < crop.h; y++) {
+        const dy = crop.y + y - region.y;
+        if (dy < 0 || dy >= region.h) continue;
+        for (let x = 0; x < crop.w; x++) {
+          const dx = crop.x + x - region.x;
+          if (dx >= 0 && dx < region.w && crop.data[y * crop.w + x] === 255) m32[dy * region.w + dx] = 0xffffffff;
+        }
+      }
+    }
+    tctx.putImageData(img, 0, 0);
+    this.applyFeatherToCanvas(tempCanvas, settings.feather);
+    this.activeMultiPoly = [];
+    this.maskPending = false;
+    this._maskCtx.clearRect(0, 0, this.width, this.height);
+    if (settings.mode !== 'replace') this._maskCtx.drawImage(this.wandBaseMaskCanvas, 0, 0);
+    this.combineTempMask(tempCanvas, settings.mode, region.x, region.y);
   }
 
   /**

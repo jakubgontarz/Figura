@@ -6,10 +6,11 @@
 import type { GraphicEngine } from './GraphicEngine.ts';
 import { SKBlendMode, SKRectI, getCanvasCompositeOperation } from './types.ts';
 import { markWindowedContext } from './VectorRenderer.ts';
-import { grayToAlpha, finishPassThrough } from './Layer.ts';
+import { VectorViewCache } from './VectorView.ts';
+import { grayToAlpha, finishPassThrough, type Layer } from './Layer.ts';
 import type { FxContext } from './Filters.ts';
 import { settings } from './Settings.ts';
-import { GpuComposer, type GpuPreviewSource, type GpuWindow } from './GpuCompose.ts';
+import { GpuComposer, type GpuPreviewSource, type GpuVecHost, type GpuWindow } from './GpuCompose.ts';
 
 /**
  * Szybki, przerywalny renderer podglądu edycji (figury, linie, krzywe, tekst, gradient) dla płótna dowolnej wielkości.
@@ -37,7 +38,11 @@ import { GpuComposer, type GpuPreviewSource, type GpuWindow } from './GpuCompose
 const DOC_SPRITE_MAX_PX = 24 * 1024 * 1024;
 /** Do tego rozmiaru bufor podglądu powstaje także w trakcie przeciągania (koszt rzędu kilkudziesięciu ms) */
 const DOC_SPRITE_LIVE_PX = 3 * 1024 * 1024;
-export const VIEW_TILE_SIZE = 128;
+const VIEW_TILE_SIZE = 128;
+/** Największy margines filtrów (px ekranu) dodawany do okna kompozycji. */
+const MAX_WINDOW_MARGIN_PX = 512;
+/** Największe wspólne okno filtrów (piksele); większe - zadania liczą własne okna. */
+const SHARED_WINDOW_MAX_PX = 16_000_000;
 
 /**
  * Minimalne przesunięcie (piksele urządzenia) siatki próbkowania. Przy zoomie ułamkowym (np. 250%) środki pikseli
@@ -274,6 +279,10 @@ export class ViewportTileRenderer {
 
   private generation = 0;
   private queue: Job[] = [];
+  /** Prostokąt ekranu obejmujący wszystkie zadania bieżącej porcji (tryb wektorowy) - podstawa wspólnego okna filtrów. */
+  private shareRect: Rect | null = null;
+  /** Wspólne okno (z marginesem filtrów) złożone raz dla całej porcji zadań; zadania wycinają z niego swoje prostokąty. */
+  private shared: { canvas: HTMLCanvasElement; sx: number; sy: number; s: number; plod: number; m: number } | null = null;
   private rafId = 0;
   private timerId = 0;
   private idleWaiters: Array<() => void> = [];
@@ -342,6 +351,21 @@ export class ViewportTileRenderer {
   private bigBlock = false;
   private vg: ViewGroups | null = null;
 
+  // --- tryb wektorowy: obiekty warstw wektorowych w pikselach ekranu (patrz VectorView) ---
+  private readonly vvc = new VectorViewCache();
+  /** Bieżąca prośba jest renderowana w trybie wektorowym (docMode = false, bez GPU, nakładki i pamięci podglądu). */
+  private vm = false;
+  private lastVm = false;
+  /** Widok, dla którego płótno kafelków zawiera kompozycję wektorową; null = zawartość nie do użytku (trzeba narysować całość). */
+  private vmShown: TileViewState | null = null;
+  /** Jednostki (VIEW_TILE_SIZE px ekranu) czekające na odrysowanie. */
+  private vmStale: Uint8Array | null = null;
+  private vmNx = 0;
+  /** Obszar (układ dokumentu) zajęty przez poprzedni podgląd: jego ślad trzeba odrysować. */
+  private vmPrevEff: Rect | null = null;
+  /** Obszar (układ dokumentu) pokazany z płótna dokumentu w trakcie pociągnięcia pędzla; po nim wymaga odrysowania. */
+  private vmLiveRect: Rect | null = null;
+
   public tilesRendered = 0;
   public jobsRendered = 0;
 
@@ -363,8 +387,6 @@ export class ViewportTileRenderer {
    */
   private tryGpu(req: TileRequest, exact: boolean): boolean {
     if (!GpuComposer.available()) return false;
-    // tryb „bezpieczny”: edycja obiektu leżącego pod innymi obiektami liczy się na procesorze (omija błędy sterowników kart zintegrowanych)
-    if (req.preview.live && settings.get().gpu === 'safe') return false;
     const v = req.view;
     const pv = req.preview;
     if (this.computeOverlay(pv, v.zoom)) return false;
@@ -411,6 +433,63 @@ export class ViewportTileRenderer {
     this.gpuShown = true;
     (globalThis as { __figuraGpuLast?: unknown }).__figuraGpuLast = { ...this.gpu.lastStats, t: performance.now() };
     if (this.windowApprox && !exact) this.scheduleRefine();
+    this.flushIdle();
+    return true;
+  }
+
+  /**
+   * Tryb wektorowy na GPU: warstwy rastrowe, maski, korekcje, tryby mieszania i podgląd narzędzia składa karta graficzna w
+   * oknie w pikselach ekranu, a warstwy wektorowe wchodzą jako gotowe ostre jednostki (`VectorViewCache`). Gdy czegoś brakuje
+   * (jednostki jeszcze nierysowane po zmianie zoomu lub obiektów, maska wektorowa, edycja „na żywo”), zwraca false i obraz
+   * składa ścieżka procesorowa, która dorysowuje jednostki stopniowo; kolejna prośba trafia już na GPU.
+   */
+  private tryGpuVec(req: TileRequest): boolean {
+    if (!GpuComposer.available()) return false;
+    const v = req.view;
+    const pv = req.preview;
+    if (pv.live) return false;
+    if (!this.gpu) this.gpu = new GpuComposer(this.engine);
+    const source: GpuPreviewSource | null = pv.empty
+      ? null
+      : { blendMode: pv.blendMode, bounds: pv.bounds, rasterize: (win, rect) => this.rasterizeForGpu(pv, win, rect) };
+    const eng = this.engine;
+    const host: GpuVecHost = {
+      grid: (layer, win, docW, docH) =>
+        this.vvc.gridFor(layer.id, eng.vec.pixelObjects(layer), win.s, Math.round(win.ox * win.s), Math.round(win.oy * win.s), win.W, win.H, docW, docH, 3),
+    };
+    const glc = this.gpu.compose(v, source, null, host);
+    if (!glc) return false;
+    if (this.canvas.width !== v.width || this.canvas.height !== v.height) {
+      this.canvas.width = v.width;
+      this.canvas.height = v.height;
+    }
+    const c = this.ctx;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.globalAlpha = 1;
+    c.globalCompositeOperation = 'copy';
+    c.drawImage(glc, 0, 0);
+    c.globalCompositeOperation = 'source-over';
+    this.queue = [];
+    this.overlay = false;
+    this.docMode = false;
+    this.view = v;
+    this.preview = pv;
+    this.shownView = null;
+    this.shownKey = null;
+    this.shownComplete = false;
+    this.prevBlk = null;
+    // płótno zawiera cały widok w pikselach ekranu: ścieżka procesorowa może kontynuować przyrostowo
+    const T = VIEW_TILE_SIZE;
+    const nx = Math.ceil(v.width / T);
+    const ny = Math.ceil(v.height / T);
+    if (!this.vmStale || this.vmStale.length !== nx * ny || this.vmNx !== nx) {
+      this.vmStale = new Uint8Array(nx * ny);
+      this.vmNx = nx;
+    } else this.vmStale.fill(0);
+    this.vmShown = v;
+    this.vmPrevEff = null;
+    this.gpuShown = true;
+    (globalThis as { __figuraGpuLast?: unknown }).__figuraGpuLast = { ...this.gpu.lastStats, t: performance.now(), vec: true };
     this.flushIdle();
     return true;
   }
@@ -483,6 +562,7 @@ export class ViewportTileRenderer {
   private srcWin: { canvas: HTMLCanvasElement; left: number; top: number } | null = null;
 
   public present(view: TileViewState, base: HTMLCanvasElement, dirty: SKRectI | null, win?: { canvas: HTMLCanvasElement; left: number; top: number } | null): void {
+    this.syncVectorMode(false);
     this.base = base;
     this.overlay = false;
     this.gpuShown = false;
@@ -517,14 +597,220 @@ export class ViewportTileRenderer {
     this.view = saved;
   }
 
+  /** Czy dokument ma być wyświetlany w trybie wektorowym: włączony przełącznik i jest co rysować ostro (widoczna warstwa wektorowa z obiektami). */
+  public vectorModeOn(): boolean {
+    if (settings.get().vectorRender !== 'vectors') return false;
+    for (const l of this.engine.renderLayers) if (l.isVector && l.visible && l.opacity > 0 && l.layerObjects.length > 0) return true;
+    return false;
+  }
+
+  /** Zmiana trybu (piksele <-> wektory): zawartość płótna kafelków z poprzedniego trybu jest bezużyteczna. */
+  private syncVectorMode(vm: boolean): void {
+    this.vm = vm;
+    if (vm === this.lastVm) return;
+    this.lastVm = vm;
+    this.gpuShown = false;
+    this.overlay = false;
+    this.view = null;
+    this.prevBlk = null;
+    this.shownView = null;
+    this.shownKey = null;
+    this.shownComplete = false;
+    this.vmShown = null;
+    this.vmStale = null;
+    this.vmPrevEff = null;
+    this.dropCache();
+    this.dropLayerChunks();
+    this.dropViewGroups();
+    this.dropSprite();
+    this.dropDocSprite();
+    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+  }
+
+  // Zoom w trybie wektorowym: w trakcie gestu (kółko, szczypanie) nie rysujemy nic - ostatnia gotowa klatka jest tylko
+  // przesuwana i skalowana transformacją CSS (robi to kompozytor przeglądarki, bez pracy procesora ani karty w aplikacji),
+  // a dopiero po ustaniu zmian powiększenia powstaje właściwy, ostry obraz.
+  /**
+   * Tryb wektorowy: dopóki obraz jest przeskalowaną / przesuniętą starą klatką (zoom, pan) lub kafelki jeszcze się
+   * dorysowują, pod płótnem kafelków widać płótno dokumentu (piksele, gorszej jakości, ale pełne), więc brzegi nie są puste.
+   */
+  public vmBackdrop = false;
+  public onBackdrop: ((on: boolean) => void) | null = null;
+  /** Płótno nad płótnem dokumentu (w rozdzielczości dokumentu, ustawia widok): podgląd edytowanego, jeszcze nie zatwierdzonego obiektu na czas podkładu. */
+  public docPreviewCanvas: HTMLCanvasElement | null = null;
+
+  /**
+   * Podkład trybu wektorowego pokazuje płótno dokumentu w pikselach, a nowy obiekt w pierwszej edycji (podgląd) nie jest jeszcze
+   * w pikselach dokumentu. Składamy więc fragment pod podglądem dokładnie jak tryb Piksele (`composeWindowRaw` w rozdzielczości
+   * dokumentu, s = 1, bez trybu wektorowego): warstwy dokumentu + podgląd w swoim miejscu kolejności warstw. Wynik trafia na
+   * płótno `docPreviewCanvas` nad płótnem dokumentu; chowamy je, gdy podkład się kończy.
+   */
+  private showDocPreview(preview: TilePreview): void {
+    const pc = this.docPreviewCanvas;
+    if (!pc) return;
+    if (!this.vmBackdrop || preview.empty) {
+      pc.style.visibility = 'hidden';
+      return;
+    }
+    const c = pc.getContext('2d');
+    if (!c) return;
+    const eng = this.engine;
+    const b = preview.bounds;
+    const ox = Math.max(0, b ? b.left : 0);
+    const oy = Math.max(0, b ? b.top : 0);
+    const rw = Math.min(eng.width, b ? b.right : eng.width) - ox;
+    const rh = Math.min(eng.height, b ? b.bottom : eng.height) - oy;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.clearRect(0, 0, pc.width, pc.height);
+    if (rw <= 0 || rh <= 0) {
+      pc.style.visibility = 'hidden';
+      return;
+    }
+    const wasVm = this.vm;
+    this.vm = false;
+    try {
+      const out = this.composeWindowRaw(ox, oy, 1, rw, rh, 1);
+      c.drawImage(out, 0, 0, rw, rh, ox, oy, rw, rh);
+    } finally {
+      this.vm = wasVm;
+    }
+    pc.style.visibility = '';
+  }
+
+  private setBackdrop(on: boolean): void {
+    if (this.vmBackdrop === on) return;
+    this.vmBackdrop = on;
+    if (!on && this.docPreviewCanvas) this.docPreviewCanvas.style.visibility = 'hidden';
+    this.onBackdrop?.(on);
+  }
+
+  private vmGestureTimer = 0;
+  private vmGestureReq: TileRequest | null = null;
+  private vmNoDefer = false;
+
+  private vmClearGesture(): void {
+    if (this.vmGestureTimer) {
+      clearTimeout(this.vmGestureTimer);
+      this.vmGestureTimer = 0;
+    }
+    this.vmGestureReq = null;
+    const st = this.canvas.style;
+    if (st.transform) {
+      st.transform = '';
+      st.transformOrigin = '';
+    }
+  }
+
+  /** true = prośba została wchłonięta przez gest powiększania (obraz skaluje CSS, właściwy render po jego zakończeniu). */
+  private vmDeferZoom(req: TileRequest): boolean {
+    const sh = this.vmShown;
+    const v = req.view;
+    if (this.vmNoDefer || !sh || sh.zoom === v.zoom || sh.width !== v.width || sh.height !== v.height) return false;
+    if (this.canvas.width !== v.width || this.canvas.height !== v.height || !this.canvas.clientWidth) return false;
+    const zr = v.zoom / sh.zoom;
+    const k = this.canvas.clientWidth / this.canvas.width;
+    const st = this.canvas.style;
+    st.transformOrigin = '0 0';
+    st.transform = `translate(${(v.left - sh.left * zr) * k}px, ${(v.top - sh.top * zr) * k}px) scale(${zr})`;
+    this.vmGestureReq = req;
+    this.setBackdrop(true);
+    this.showDocPreview(req.preview);
+    if (this.vmGestureTimer) clearTimeout(this.vmGestureTimer);
+    this.vmGestureTimer = window.setTimeout(() => {
+      this.vmGestureTimer = 0;
+      const r = this.vmGestureReq;
+      this.vmGestureReq = null;
+      if (!r || !this.vm) return;
+      this.vmNoDefer = true;
+      try {
+        // transformacja CSS znika w tym samym zadaniu, w którym stara zawartość jest przeskalowana na nowy widok
+        this.request(r);
+      } finally {
+        this.vmNoDefer = false;
+      }
+      this.canvas.style.transform = '';
+      this.canvas.style.transformOrigin = '';
+    }, Math.max(90, settings.render().refineDelayMs));
+    return true;
+  }
+
+  private vmLiveTimer = 0;
+  /** Po ostatnim „żywym” odświeżeniu (pociągnięcie skończone) odrysowuje obszar pociągnięcia ostro, także gdy nic już nie woła presentVec. */
+  private armLiveTimer(view: TileViewState, base: HTMLCanvasElement): void {
+    if (this.vmLiveTimer) clearTimeout(this.vmLiveTimer);
+    this.vmLiveTimer = window.setTimeout(() => {
+      this.vmLiveTimer = 0;
+      const lr = this.vmLiveRect;
+      if (!lr || !this.vm) return;
+      if (this.engine.brushEngine.isDrawing) {
+        this.armLiveTimer(view, base);
+        return;
+      }
+      const l = Math.floor(lr.x0);
+      const t = Math.floor(lr.y0);
+      const r = Math.ceil(lr.x1);
+      const b = Math.ceil(lr.y1);
+      this.presentVec(view, base, { left: l, top: t, right: r, bottom: b, width: r - l, height: b - t }, false);
+    }, 220);
+  }
+
+  /** Wyświetlenie dokumentu poza sesją podglądu w trybie wektorowym; `dirty` = zmieniony fragment (układ dokumentu), null = całość. */
+  public presentVec(view: TileViewState, base: HTMLCanvasElement, dirty: SKRectI | null, live = false): void {
+    this.base = base;
+    this.syncVectorMode(true);
+    if (live && dirty && this.vmShown && this.vmShown.left === view.left && this.vmShown.top === view.top && this.vmShown.zoom === view.zoom && this.canvas.width === view.width && this.canvas.height === view.height) {
+      // Pociągnięcie pędzla w toku: żywy bufor jest tylko w płótnie dokumentu, więc zmieniony fragment pokazujemy stamtąd
+      // (pod pociągnięciem obiekty wektorowe są na chwilę w pikselach płótna), a po zakończeniu pociągnięcia odrysowujemy go ostro
+      const z = view.zoom;
+      const saved = this.view;
+      this.view = view;
+      this.overlay = false;
+      const r: Rect = {
+        x0: Math.max(0, Math.floor(view.left + (dirty.left - 2) * z)),
+        y0: Math.max(0, Math.floor(view.top + (dirty.top - 2) * z)),
+        x1: Math.min(view.width, Math.ceil(view.left + (dirty.right + 2) * z)),
+        y1: Math.min(view.height, Math.ceil(view.top + (dirty.bottom + 2) * z)),
+      };
+      this.drawBaseRect(r);
+      this.view = saved;
+      const lr = this.vmLiveRect;
+      this.vmLiveRect = lr ? { x0: Math.min(lr.x0, dirty.left), y0: Math.min(lr.y0, dirty.top), x1: Math.max(lr.x1, dirty.right), y1: Math.max(lr.y1, dirty.bottom) } : { x0: dirty.left, y0: dirty.top, x1: dirty.right, y1: dirty.bottom };
+      this.armLiveTimer(view, base);
+      return;
+    }
+    const lr = this.vmLiveRect;
+    if (lr) {
+      // koniec pociągnięcia: obszar rysowany „na żywo” trzeba odrysować z obiektów
+      this.vmLiveRect = null;
+      const l = Math.floor(lr.x0);
+      const t = Math.floor(lr.y0);
+      const r = Math.ceil(lr.x1);
+      const b = Math.ceil(lr.y1);
+      dirty = dirty ? { left: Math.min(l, dirty.left), top: Math.min(t, dirty.top), right: Math.max(r, dirty.right), bottom: Math.max(b, dirty.bottom), width: 0, height: 0 } : null;
+      if (dirty) {
+        dirty.width = dirty.right - dirty.left;
+        dirty.height = dirty.bottom - dirty.top;
+      }
+    }
+    const noop: TilePreview = { render: () => {}, blendMode: 'SrcOver', bounds: dirty, empty: true };
+    this.request({ view, preview: noop, focus: null, exact: true });
+  }
+
   /** Czy płótno kafelków pokazuje już dokument w tym widoku (tryb bez podglądu) - pełne odświeżenie jest wtedy zbędne. */
   public isShowing(view: TileViewState): boolean {
+    if (this.vm) {
+      const q = this.vmShown;
+      return !!q && !!this.vmStale && !this.vmStale.some((x) => x === 1) && this.queue.length === 0 && q.left === view.left && q.top === view.top && q.zoom === view.zoom && q.width === view.width && q.height === view.height;
+    }
     const p = this.shownView;
     return !!p && !this.overlay && p.left === view.left && p.top === view.top && p.zoom === view.zoom && p.width === view.width && p.height === view.height && this.canvas.width === view.width && this.canvas.height === view.height;
   }
 
   /** Płótno dokumentu zmieniło się (np. cofnięcie w trakcie sesji): przy następnej prośbie narysuj je od nowa. */
   public invalidateBase(): void {
+    this.shared = null;
+    this.shareRect = null;
+    if (this.vmStale) this.vmStale.fill(1);
     this.prevBlk = null;
     this.view = null;
     this.shownView = null;
@@ -619,7 +905,7 @@ export class ViewportTileRenderer {
 
   private computeOverlay(pv: TilePreview, zoom: number): boolean {
     // edycja „na żywo” obiektu pod innymi: składa ją GPU (segmenty + podgląd obiektu), a nie płótno dokumentu przebudowywane co klatkę
-    if (pv.live && !this.liveGpuFail && settings.get().gpu !== 'safe' && GpuComposer.available()) return false;
+    if (pv.live && !this.liveGpuFail && GpuComposer.available()) return false;
     if (pv.blendMode !== 'SrcOver') return false;
     // Duże powiększenie: piksele są wielkimi blokami, więc podgląd i dokument muszą być rysowane tym samym rasterem
     // (zwykłe płótno pod spodem zaokrągla krawędzie pikseli inaczej niż płótno kafelków - 1 px przesunięcia i szczeliny)
@@ -641,6 +927,8 @@ export class ViewportTileRenderer {
   }
 
   public dispose(): void {
+    this.vmClearGesture();
+    this.vvc.dropAll();
     this.gpu?.dispose();
     this.gpu = null;
     this.gpuShown = false;
@@ -663,6 +951,13 @@ export class ViewportTileRenderer {
 
   /** Usuwa podgląd (cały obszar staje się przezroczysty) i przerywa renderowanie. */
   public clear(): void {
+    this.vmClearGesture();
+    if (this.vmLiveTimer) clearTimeout(this.vmLiveTimer);
+    this.vmLiveTimer = 0;
+    this.vmShown = null;
+    this.vmStale = null;
+    this.vmPrevEff = null;
+    this.vmLiveRect = null;
     this.gpuShown = false;
     this.overlay = false;
     this.generation++;
@@ -692,6 +987,8 @@ export class ViewportTileRenderer {
    * Nowa prośba o odświeżenie podglądu. Natychmiast unieważnia poprzednią kolejkę.
    */
   public request(req: TileRequest): void {
+    if (this.vm && this.vectorModeOn() && this.vmDeferZoom(req)) return;
+    this.vmClearGesture();
     this.generation++;
     this.cancelScheduled();
     if (!req.preview.live) this.liveGpuFail = false;
@@ -704,6 +1001,15 @@ export class ViewportTileRenderer {
     const v = req.view;
     const T = VIEW_TILE_SIZE;
     const z = v.zoom;
+    const vm = this.vectorModeOn();
+    this.syncVectorMode(vm);
+    if (!vm) this.vmClearGesture();
+    if (vm) {
+      this.vvc.resetMemo();
+      if (this.tryGpuVec(req)) return;
+      this.requestVec(req);
+      return;
+    }
     if (this.tryGpu(req, exact)) return;
     // GPU nie złożyło edycji „na żywo” (z jakiegokolwiek powodu): do końca sesji zostaje ścieżka procesorowa
     if (req.preview.live) this.liveGpuFail = true;
@@ -948,6 +1254,144 @@ export class ViewportTileRenderer {
     }
   }
 
+  /**
+   * Prośba w trybie wektorowym: cały widok (a nie tylko obszar podglądu) jest składany w pikselach ekranu, bo warstwy
+   * wektorowe mają być ostre. Jednostki ekranu (VIEW_TILE_SIZE) mają znacznik „do odrysowania”: zmiana widoku zaznacza
+   * wszystkie (stara zawartość jest do tego czasu przeskalowana, a rysowanie jest opóźnione o `refineDelayMs`), zmiana
+   * podglądu - tylko jego obszar i ślad poprzedniego. Najpierw odrysowywane są jednostki podglądu, potem reszta od środka.
+   */
+  private requestVec(req: TileRequest): void {
+    const v = req.view;
+    const T = VIEW_TILE_SIZE;
+    const z = v.zoom;
+    const eng = this.engine;
+    this.overlay = false;
+    this.docMode = false;
+    this.lod = 1;
+    this.windowApprox = false;
+    this.shownKey = null;
+    this.shownComplete = false;
+    this.spriteCandidate = null;
+    this.prevBlk = null;
+    this.shownView = null;
+    this.dropCache();
+    this.gpuShown = false;
+    const nx = Math.ceil(v.width / T);
+    const ny = Math.ceil(v.height / T);
+    let all = false;
+    let viewChanged = false;
+    if (this.canvas.width !== v.width || this.canvas.height !== v.height) {
+      this.canvas.width = v.width;
+      this.canvas.height = v.height;
+      this.vmShown = null;
+    }
+    if (!this.vmStale || this.vmStale.length !== nx * ny || this.vmNx !== nx) {
+      this.vmStale = new Uint8Array(nx * ny);
+      this.vmNx = nx;
+      all = true;
+    }
+    const sh = this.vmShown;
+    this.view = v;
+    this.preview = req.preview;
+    if (!sh) {
+      // zawartość płótna nie pochodzi z trybu wektorowego: do czasu odrysowania widać dokument w pikselach
+      this.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      this.drawBaseRect({ x0: 0, y0: 0, x1: v.width, y1: v.height });
+      all = true;
+    } else if (sh.left !== v.left || sh.top !== v.top || sh.zoom !== v.zoom) {
+      this.transformExistingContent(sh, v);
+      all = true;
+      viewChanged = true;
+    }
+    this.vmShown = v;
+    const stale = this.vmStale;
+    if (all) {
+      stale.fill(1);
+      this.setBackdrop(true);
+    }
+    // nowy obiekt w pierwszej edycji (sam podgląd) rysujemy pikselowo na podkładzie, jak pozostałe obiekty
+    this.showDocPreview(req.preview);
+    // obszar podglądu i ślad poprzedniego (układ dokumentu -> jednostki ekranu)
+    const eff = req.preview.bounds ? this.computeEffective(req.preview.bounds, v) : this.computeEffective({ left: 0, top: 0, right: eng.width, bottom: eng.height, width: eng.width, height: eng.height }, v);
+    const markDoc = (r: Rect | null): void => {
+      if (!r) return;
+      const sx0 = Math.max(0, Math.floor(v.left + r.x0 * z) - 1);
+      const sy0 = Math.max(0, Math.floor(v.top + r.y0 * z) - 1);
+      const sx1 = Math.min(v.width, Math.ceil(v.left + r.x1 * z) + 1);
+      const sy1 = Math.min(v.height, Math.ceil(v.top + r.y1 * z) + 1);
+      if (sx1 <= sx0 || sy1 <= sy0) return;
+      for (let uy = Math.floor(sy0 / T); uy <= Math.floor((sy1 - 1) / T); uy++) for (let ux = Math.floor(sx0 / T); ux <= Math.floor((sx1 - 1) / T); ux++) stale[uy * nx + ux] = 1;
+    };
+    markDoc(eff);
+    markDoc(this.vmPrevEff);
+    this.vmPrevEff = req.preview.empty && !req.preview.bounds ? null : eff;
+    this.deferUntil = viewChanged ? performance.now() + settings.render().refineDelayMs : 0;
+
+    // --- zadania: grupy jednostek zawierające co najmniej jedną jednostkę do odrysowania ---
+    let ux0 = nx;
+    let uy0 = ny;
+    let ux1 = -1;
+    let uy1 = -1;
+    for (let uy = 0; uy < ny; uy++) {
+      for (let ux = 0; ux < nx; ux++) {
+        if (!stale[uy * nx + ux]) continue;
+        // jednostki całkiem poza dokumentem nie mają czego rysować
+        const r = this.unitRectToScreen(ux, uy, ux, uy);
+        if (r.x1 <= r.x0 || r.y1 <= r.y0) {
+          stale[uy * nx + ux] = 0;
+          continue;
+        }
+        if (ux < ux0) ux0 = ux;
+        if (ux > ux1) ux1 = ux;
+        if (uy < uy0) uy0 = uy;
+        if (uy > uy1) uy1 = uy;
+      }
+    }
+    this.queue = [];
+    if (ux1 < 0) {
+      this.flushIdle();
+      return;
+    }
+    const unitPx = T * T;
+    const budget = this.frameBudget();
+    const perUnit = (this.msPerKpx * unitPx) / 1000;
+    const k = Math.max(1, Math.floor((budget * 0.7) / Math.max(1e-6, perUnit)));
+    let gx = Math.max(1, Math.min(ux1 - ux0 + 1, Math.round(Math.sqrt(k))));
+    let gy = Math.max(1, Math.min(uy1 - uy0 + 1, Math.floor(k / gx)));
+    const maxUnits = Math.max(1, Math.floor(MAX_JOB_RASTER_PX / unitPx));
+    while (gx * gy > maxUnits) {
+      if (gx >= gy) gx = Math.max(1, gx - 1);
+      else gy = Math.max(1, gy - 1);
+    }
+    const fx = req.focus ? req.focus.x : v.width / 2;
+    const fy = req.focus ? req.focus.y : v.height / 2;
+    const pvRect = eff ? { x0: v.left + eff.x0 * z, y0: v.top + eff.y0 * z, x1: v.left + eff.x1 * z, y1: v.top + eff.y1 * z } : null;
+    const jobs: Job[] = [];
+    for (let jy = uy0; jy <= uy1; jy += gy) {
+      for (let jx = ux0; jx <= ux1; jx += gx) {
+        const ex = Math.min(jx + gx - 1, ux1);
+        const ey = Math.min(jy + gy - 1, uy1);
+        let any = false;
+        for (let uy = jy; uy <= ey && !any; uy++) for (let ux = jx; ux <= ex; ux++) if (stale[uy * nx + ux]) { any = true; break; }
+        if (!any) continue;
+        const r = this.unitRectToScreen(jx, jy, ex, ey);
+        const cx = (r.x0 + r.x1) / 2 - fx;
+        const cy = (r.y0 + r.y1) / 2 - fy;
+        // zadania nakładające się na podgląd idą pierwsze (ujemny priorytet), reszta od środka / kursora
+        const inPv = pvRect && r.x0 < pvRect.x1 && r.x1 > pvRect.x0 && r.y0 < pvRect.y1 && r.y1 > pvRect.y0;
+        jobs.push({ ux0: jx, uy0: jy, ux1: ex, uy1: ey, d: (inPv ? -1e12 : 0) + cx * cx + cy * cy });
+      }
+    }
+    jobs.sort((a, b) => a.d - b.d);
+    this.queue = jobs;
+    // wspólne okno z marginesem filtrów dla wszystkich zadań tej porcji (patrz composeWindow)
+    this.shared = null;
+    this.shareRect = jobs.length > 1 ? this.unitRectToScreen(ux0, uy0, ux1, uy1) : null;
+    if (jobs.length > 0) this.schedule();
+    else this.flushIdle();
+  }
+
   // ------------------------------------------------------------------------------------------------
   // Planowanie (rytm klatek)
   // ------------------------------------------------------------------------------------------------
@@ -1023,6 +1467,7 @@ export class ViewportTileRenderer {
   }
 
   private flushIdle(): void {
+    if (this.vmBackdrop && this.queue.length === 0 && !this.vmGestureTimer && this.vm && !this.vmStale?.some((x) => x !== 0)) this.setBackdrop(false);
     if (this.queue.length > 0 || this.idleWaiters.length === 0) return;
     const waiters = this.idleWaiters;
     this.idleWaiters = [];
@@ -1044,13 +1489,18 @@ export class ViewportTileRenderer {
 
     const gen = this.generation;
     const t0 = performance.now();
+    if (this.vm) this.vvc.resetMemo();
     const budget = this.frameBudget();
     this.jobsThisFrame = 0;
     const sched = (navigator as unknown as { scheduling?: { isInputPending?: () => boolean } }).scheduling;
 
+    // Podgląd bez klucza (tekst) w trybie wektorowym: wszystkie zadania nakładające się na podgląd (d < 0) idą w jednej porcji,
+    // bo rozłożone na kilka klatek pokazywały kafelki z różnych stanów tekstu obok siebie (skoki przy pisaniu).
+    const atomicPv = this.vm && !!this.preview && this.preview.key === undefined && !this.preview.empty;
     while (this.queue.length > 0) {
+      const pvJob = atomicPv && this.queue[0].d < 0;
       // Pierwsze zadanie w klatce zawsze; kolejne tylko jeśli według pomiarów zmieści się w budżecie
-      if (this.jobsThisFrame > 0) {
+      if (this.jobsThisFrame > 0 && !pvJob) {
         const next = this.queue[0];
         const units = (next.ux1 - next.ux0 + 1) * (next.uy1 - next.uy0 + 1);
         const predicted =
@@ -1066,7 +1516,7 @@ export class ViewportTileRenderer {
       }
       if (gen !== this.generation) break;
       // Zdarzenie wejścia (mysz/klawiatura) czeka: oddaj sterowanie, resztę dokończymy w następnej klatce
-      if (sched?.isInputPending?.()) break;
+      if (sched?.isInputPending?.() && !(atomicPv && this.queue.length > 0 && this.queue[0].d < 0)) break;
     }
 
     // Poza przeciąganiem kolejne porcje pracy NIE czekają na następną klatkę (czekanie na rAF po każdej porcji dawało
@@ -1255,10 +1705,27 @@ export class ViewportTileRenderer {
      * 'base' = piksele z maską, ale BEZ korekcji (aktywna warstwa: podgląd narzędzia jest dokładany na piksele,
      * a korekcje nakłada dopiero na całość `composeWindow`, żeby działały także na podgląd)
      */
-    source?: 'raw' | 'mask' | 'base'
+    source?: 'raw' | 'mask' | 'base' | 'maskbase'
   ): void {
+    // Tryb wektorowy: warstwa wektorowa jest rysowana z obiektów w pikselach ekranu (maska i korekcje nieaktywnej warstwy
+    // działają na kafelkach dokumentu, więc warstwy z nimi zostają w pikselach płótna)
+    const vv = this.view;
+    if (this.vm && vv && layer.isVector && !layer.grayView && source !== 'mask' && source !== 'maskbase' && Math.abs(s - vv.zoom) < 1e-9) {
+      const maskOn = layer.hasMask && layer.maskEnabled;
+      if (!((source === undefined && (maskOn || layer.hasActiveCorrections)) || (source === 'base' && maskOn))) {
+        const objs = this.engine.vec.pixelObjects(layer);
+        const px0 = Math.round(ox * s);
+        const py0 = Math.round(oy * s);
+        const x0 = cl ? Math.max(0, cl.x0) : 0;
+        const y0 = cl ? Math.max(0, cl.y0) : 0;
+        const x1 = cl ? Math.min(rw, cl.x1) : rw;
+        const y1 = cl ? Math.min(rh, cl.y1) : rh;
+        this.vvc.draw(c, layer.id, objs, s, px0 + x0, py0 + y0, x1 - x0, y1 - y0, this.engine.width, this.engine.height, x0, y0);
+        return;
+      }
+    }
     // cl: tylko kafelki, których prostokąt docelowy (piksele rastra) przecina cl
-    const grid = source === 'mask' && layer.maskGrid ? layer.maskGrid : layer.pixelGrid;
+    const grid = source === 'maskbase' && layer.maskBase ? layer.maskBase : source === 'mask' && layer.maskGrid ? layer.maskGrid : layer.pixelGrid;
     const canvasOf = (t: import('./Tile.ts').Tile): HTMLCanvasElement | null =>
       source === 'base' ? layer.renderCanvas(t, false) : source ? t.canvas : layer.renderCanvas(t);
     const needsContent = !layer.grayView || !!source;
@@ -1914,11 +2381,46 @@ export class ViewportTileRenderer {
    * nie ma szwów na styku zadań, a filtr widzi sąsiednie piksele jak na całym dokumencie.
    */
   private composeWindow(ox: number, oy: number, s: number, rw: number, rh: number, plod = 1): HTMLCanvasElement {
-    const mDoc = this.engine.renderFilterMargin;
+    const mDoc = this.engine.renderFilterMargin + (this.vm ? this.engine.renderVectorFilterMargin : 0);
     if (mDoc <= 0 || this.overlay) return this.composeWindowRaw(ox, oy, s, rw, rh, plod);
-    const m = Math.min(1500, Math.ceil(mDoc * s));
-    const out = this.composeWindowRaw(ox - m / s, oy - m / s, s, rw + 2 * m, rh + 2 * m, plod);
+    const m = Math.min(MAX_WINDOW_MARGIN_PX, Math.ceil(mDoc * s));
     const cb = this.cropBuf;
+    // Tryb wektorowy, wiele zadań w porcji: okno z marginesem składane jest RAZ dla całej porcji (a nie osobno dla każdego
+    // małego zadania, co przy dużym zoomie dawało setki okien rzędu kilku tysięcy pikseli), zadania wycinają z niego swoje części.
+    const v = this.view;
+    const sr = this.shareRect;
+    if (this.vm && v && sr && s === v.zoom) {
+      const sx = Math.round(ox * s + v.left);
+      const sy = Math.round(oy * s + v.top);
+      const inside = sx >= sr.x0 && sy >= sr.y0 && sx + rw <= sr.x1 && sy + rh <= sr.y1;
+      const bw = sr.x1 - sr.x0 + 2 * m;
+      const bh = sr.y1 - sr.y0 + 2 * m;
+      if (inside && bw * bh <= SHARED_WINDOW_MAX_PX) {
+        let sh = this.shared;
+        if (!sh || sh.s !== s || sh.plod !== plod || sh.m !== m) {
+          const bx = (sr.x0 - m - v.left) / s;
+          const by = (sr.y0 - m - v.top) / s;
+          const out = this.composeWindowRaw(bx, by, s, bw, bh, plod);
+          // wynik leży w buforze współdzielonym z innymi wywołaniami, więc kopiujemy go do własnego płótna
+          const keep = sh?.canvas ?? document.createElement('canvas');
+          if (keep.width !== bw || keep.height !== bh) {
+            keep.width = bw;
+            keep.height = bh;
+          }
+          const kc = keep.getContext('2d')!;
+          kc.setTransform(1, 0, 0, 1, 0, 0);
+          kc.globalCompositeOperation = 'copy';
+          kc.drawImage(out, 0, 0);
+          kc.globalCompositeOperation = 'source-over';
+          sh = this.shared = { canvas: keep, sx: sr.x0 - m, sy: sr.y0 - m, s, plod, m };
+        }
+        this.sizeBuf(cb, rw, rh);
+        cb.ctx.clearRect(0, 0, rw, rh);
+        cb.ctx.drawImage(sh.canvas, sx - sh.sx, sy - sh.sy, rw, rh, 0, 0, rw, rh);
+        return cb.canvas;
+      }
+    }
+    const out = this.composeWindowRaw(ox - m / s, oy - m / s, s, rw + 2 * m, rh + 2 * m, plod);
     this.sizeBuf(cb, rw, rh);
     cb.ctx.drawImage(out, m, m, rw, rh, 0, 0, rw, rh);
     return cb.canvas;
@@ -1967,7 +2469,11 @@ export class ViewportTileRenderer {
           pb.ctx.drawImage(sprite.canvas, sprite.x - ox, sprite.y - oy);
         } else {
           markWindowedContext(pb.ctx);
-          pb.ctx.setTransform(s, 0, 0, s, -ox * s, -oy * s);
+          // tryb wektorowy: okno zaczyna się na pełnym pikselu ekranu, więc przesunięcie ma być dokładnie całkowite
+          // (błąd zmiennoprzecinkowy ox*s przestawiał pozycje glifów o piksel między kafelkami)
+          const tx = this.vm ? -Math.round(ox * s) : -ox * s;
+          const ty = this.vm ? -Math.round(oy * s) : -oy * s;
+          pb.ctx.setTransform(s, 0, 0, s, tx, ty);
           preview.render(pb.ctx);
           pb.ctx.setTransform(1, 0, 0, 1, 0, 0);
         }
@@ -2005,8 +2511,9 @@ export class ViewportTileRenderer {
       const hasPass = eng.renderHasPass;
       // Korekcje samodzielne w stosie: warstwy rysowane po kolei (bufory grup nie znają ich położenia względem warstw)
       const hasAdj = eng.renderHasAdjustments;
-      const vgp = iso || hasPass || hasAdj ? null : this.viewGroupsFor(ox, oy, s, rw, rh);
-      const grouped = vgp || iso || hasPass || hasAdj ? false : this.prepareLayerGroups();
+      // tryb wektorowy: bufory grup warstw są w pikselach płótna i nie znają zmian obiektów wektorowych - warstwy rysujemy po kolei
+      const vgp = iso || hasPass || hasAdj || this.vm ? null : this.viewGroupsFor(ox, oy, s, rw, rh);
+      const grouped = vgp || iso || hasPass || hasAdj || this.vm ? false : this.prepareLayerGroups();
       let R: CanvasRenderingContext2D = r;
       const passSnaps = new Map<string, HTMLCanvasElement>();
 
@@ -2106,6 +2613,31 @@ export class ViewportTileRenderer {
               continue;
             }
           }
+          if (this.vm && layer.isVector && !layer.grayView && (layer.hasActiveCorrections || (layer.maskEnabled && !!layer.maskGrid))) {
+            // tryb wektorowy: warstwa z maską / korekcjami też ostra - obiekty w pikselach ekranu, maska (rastrowa) i efekty
+            // (z promieniami razy zoom) nakładane na bufor okna, tak jak dla warstwy aktywnej
+            const vb = this.layerBuf;
+            this.sizeBuf(vb, rw, rh);
+            this.drawLayerTiles(vb.ctx, layer, ox, oy, s, rw, rh, undefined, 'raw');
+            if (layer.maskEnabled && layer.maskGrid) {
+              const vm2 = this.maskBuf;
+              this.sizeBuf(vm2, rw, rh);
+              this.drawMaskInto(vm2.ctx, layer, ox, oy, s, rw, rh);
+              const mi = vm2.ctx.getImageData(0, 0, rw, rh);
+              grayToAlpha(mi.data);
+              vm2.ctx.putImageData(mi, 0, 0);
+              vb.ctx.globalCompositeOperation = 'destination-in';
+              vb.ctx.drawImage(vm2.canvas, 0, 0);
+              vb.ctx.globalCompositeOperation = 'source-over';
+            }
+            if (layer.hasActiveCorrections) layer.applyCorrectionsToCanvas(vb.canvas, rw, rh, 0, 0, fxw);
+            R.save();
+            R.globalAlpha = layer.opacity;
+            R.globalCompositeOperation = getCanvasCompositeOperation(layer.blendMode);
+            R.drawImage(vb.canvas, 0, 0);
+            R.restore();
+            continue;
+          }
           R.save();
           R.globalAlpha = layer.opacity;
           R.globalCompositeOperation = getCanvasCompositeOperation(layer.blendMode);
@@ -2126,7 +2658,7 @@ export class ViewportTileRenderer {
           // Edycja maski: podgląd narzędzia nanoszony na MASKĘ, a dopiero ona (jako alfa) na piksele warstwy
           const mb = this.maskBuf;
           this.sizeBuf(mb, rw, rh);
-          this.drawLayerTiles(mb.ctx, layer, ox, oy, s, rw, rh, undefined, 'mask');
+          this.drawMaskInto(mb.ctx, layer, ox, oy, s, rw, rh);
           const pcanvasM = fillPreview();
           mb.ctx.save();
           mb.ctx.globalCompositeOperation = getCanvasCompositeOperation(preview.blendMode);
@@ -2153,7 +2685,7 @@ export class ViewportTileRenderer {
           lb.ctx.restore();
           const mb2 = this.maskBuf;
           this.sizeBuf(mb2, rw, rh);
-          this.drawLayerTiles(mb2.ctx, layer, ox, oy, s, rw, rh, undefined, 'mask');
+          this.drawMaskInto(mb2.ctx, layer, ox, oy, s, rw, rh);
           const mimg2 = mb2.ctx.getImageData(0, 0, rw, rh);
           grayToAlpha(mimg2.data);
           mb2.ctx.putImageData(mimg2, 0, 0);
@@ -2192,12 +2724,28 @@ export class ViewportTileRenderer {
     return out;
   }
 
+  /**
+   * Maska warstwy w szarości do bufora okna. W trybie wektorowym maska wektorowa (podkład rastrowy + obiekty) jest rysowana
+   * ostro w pikselach ekranu: podkład ze źródła `maskbase`, obiekty z `VectorViewCache` pod kluczem `id#m`; inne maski są
+   * skalowanymi pikselami siatki maski.
+   */
+  private drawMaskInto(ctx: CanvasRenderingContext2D, layer: Layer, ox: number, oy: number, s: number, rw: number, rh: number): void {
+    const eng = this.engine;
+    if (this.vm && layer.isVector && !layer.maskRaster && layer.maskBase && !layer.grayView) {
+      this.drawLayerTiles(ctx, layer, ox, oy, s, rw, rh, undefined, 'maskbase');
+      this.vvc.draw(ctx, layer.id + '#m', eng.vec.maskPixelObjects(layer), s, Math.round(ox * s), Math.round(oy * s), rw, rh, eng.width, eng.height);
+    } else this.drawLayerTiles(ctx, layer, ox, oy, s, rw, rh, undefined, 'mask');
+  }
+
   private renderJob(job: Job): void {
     const v = this.view;
     const preview = this.preview;
     if (!v || !preview) return;
     const eng = this.engine;
     const T = VIEW_TILE_SIZE;
+    if (this.vm && this.vmStale) {
+      for (let uy = job.uy0; uy <= job.uy1; uy++) for (let ux = job.ux0; ux <= job.ux1; ux++) this.vmStale[uy * this.vmNx + ux] = 0;
+    }
     const z = v.zoom;
 
     // Prostokąt ekranowy zadania (całkowity) - obszar, który zostanie zastąpiony
@@ -2249,6 +2797,19 @@ export class ViewportTileRenderer {
       d.restore();
     } else {
       d.drawImage(out, 0, 0, rw, rh, clip.x0, clip.y0, rw, rh);
+    }
+
+    if (this.vm && this.vmLiveRect && this.base) {
+      // trwa pociągnięcie pędzla: fragment z żywym buforem nie może zniknąć po odrysowaniu sąsiedniego zadania
+      const lr = this.vmLiveRect;
+      const x0 = Math.max(clip.x0, Math.floor(v.left + (lr.x0 - 2) * z));
+      const y0 = Math.max(clip.y0, Math.floor(v.top + (lr.y0 - 2) * z));
+      const x1 = Math.min(clip.x1, Math.ceil(v.left + (lr.x1 + 2) * z));
+      const y1 = Math.min(clip.y1, Math.ceil(v.top + (lr.y1 + 2) * z));
+      if (x1 > x0 && y1 > y0) {
+        this.overlay = false;
+        this.drawBaseRect({ x0, y0, x1, y1 });
+      }
     }
 
     // Opcjonalny profiler (konsola przeglądarki: window.__figuraTileProf = {}; po testach odczytaj window.__figuraTileProf)

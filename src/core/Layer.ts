@@ -25,6 +25,24 @@ const tileUidOf = (t: object): number => {
 
 let corrVersionCounter = 0;
 
+/**
+ * Widok „Pokazuj efekty”: gdy `hidden`, korekcje, filtry i stylizacje warstw nie są stosowane przy RYSOWANIU płótna
+ * (same dane warstw zostają nietknięte). Operacje, które tworzą wynik (eksport, spłaszczanie, scalanie, wypiekanie efektów),
+ * wykonują się w `withFxShown`, więc zawsze widzą efekty - ukrycie dotyczy tylko podglądu.
+ */
+export const fxView = { hidden: false, force: 0 };
+const fxOff = (): boolean => fxView.hidden && fxView.force === 0;
+export function withFxShown<T>(fn: () => T): T {
+  fxView.force++;
+  try {
+    return fn();
+  } finally {
+    fxView.force--;
+  }
+}
+const NO_CORRECTIONS: Correction[] = [];
+let emptyChain: Chain | null = null;
+
 
 // --- Odroczone odświeżanie miniatur ---
 // Miniatura nie jest potrzebna w trakcie edycji, więc odświeżanie jest scalane (debounce), wykonywane
@@ -316,6 +334,7 @@ export class Layer {
 
   /** Korekcje, filtry i (na końcu) stylizacje, które faktycznie działają na piksele warstwy. */
   public get effectiveCorrections(): Correction[] {
+    if (fxOff()) return NO_CORRECTIONS;
     if (!this._effective) {
       const list = this.activeCorrections;
       this._effective =
@@ -328,7 +347,7 @@ export class Layer {
 
   /** Czy warstwa ma jakąkolwiek widoczną stylizację. */
   public get hasActiveStyles(): boolean {
-    return !this.isGroup && !this.isAdjustment && stylesActive(this.styles);
+    return !fxOff() && !this.isGroup && !this.isAdjustment && stylesActive(this.styles);
   }
 
   private _bounds: { key: string; b: { x0: number; y0: number; x1: number; y1: number } | null } | null = null;
@@ -368,7 +387,8 @@ export class Layer {
   /** Kontekst dla stylizacji: gradient „względem warstwy” potrzebuje jej prostokąta. */
   private styleFx(fx: FxContext): FxContext {
     const s = this.styles;
-    if (!s || !styleOn(s, 'gradientOverlay') || s.gradientOverlay.align !== 'layer') return fx;
+    const needs = !!s && ((styleOn(s, 'gradientOverlay') && s.gradientOverlay.align === 'layer') || (styleOn(s, 'patternOverlay') && s.patternOverlay.align === 'layer'));
+    if (!s || !needs) return fx;
     return { ...fx, layerBounds: this.contentBounds() } as StyleFx;
   }
 
@@ -393,6 +413,7 @@ export class Layer {
   }
 
   private chain(): Chain {
+    if (fxOff()) return emptyChain ?? (emptyChain = compileChain([]));
     if (!this._chain) this._chain = compileChain(this.effectiveCorrections);
     return this._chain;
   }

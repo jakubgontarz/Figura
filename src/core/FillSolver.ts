@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { WandMetric } from './types.ts';
 import { BucketAlpha, WAND_PAD, WandCrop, bucketAlphaOfFlood, cropOfFlood, floodSelect, pixelGeomOfCrop } from './WandCore.ts';
 
 /**
@@ -17,6 +18,7 @@ export interface WandJob {
   sy: number;
   tol: number;
   global: boolean;
+  metric?: WandMetric;
   /** Id zadania, którego wynik jest aktualnie zastosowany po stronie głównej (null = brak); pozwala pominąć przebudowę identycznego obszaru */
   reuseId: number | null;
 }
@@ -31,6 +33,7 @@ export interface BucketJob {
   tol: number;
   global: boolean;
   aa: boolean;
+  metric?: WandMetric;
 }
 
 export type WandResult =
@@ -48,6 +51,7 @@ export class FillSolver {
     id: number;
     key: string;
     global: boolean;
+    metric: WandMetric;
     color: number;
     tol: number;
     count: number;
@@ -85,12 +89,12 @@ export class FillSolver {
     const p = (sy * w + sx) * 4;
     const color = ((data[p + 3] << 24) | (data[p + 2] << 16) | (data[p + 1] << 8) | data[p]) >>> 0;
     const last = this.last;
-    const lastValid = job.reuseId !== null && !!last && last.id === job.reuseId && last.key === job.key && last.global === job.global && last.color === color;
+    const lastValid = job.reuseId !== null && !!last && last.id === job.reuseId && last.key === job.key && last.global === job.global && last.metric === (job.metric ?? 'rgb') && last.color === color;
     if (lastValid && last!.tol === job.tol && (job.global || last!.mask[(sy + 1) * last!.ms + WAND_PAD + sx] === 255)) {
       last!.id = job.id;
       return { id: job.id, kind: 'wand', status: 'same' };
     }
-    const flood = floodSelect(data, w, h, sx, sy, job.tol, job.global);
+    const flood = floodSelect(data, w, h, sx, sy, job.tol, job.global, null, job.metric ?? 'rgb');
     // Obszar identyczny z poprzednim (obszary są zagnieżdżone przy zmianie tolerancji, więc równa liczba pikseli = ten sam obszar)
     if (lastValid && last!.count === flood.count && (job.global || (last!.sx === sx && last!.sy === sy))) {
       last!.tol = job.tol;
@@ -100,7 +104,7 @@ export class FillSolver {
     }
     const crop = cropOfFlood(flood);
     const geom = crop ? pixelGeomOfCrop(crop) : [];
-    this.last = { id: job.id, key: job.key, global: job.global, color, tol: job.tol, count: flood.count, sx, sy, mask: flood.mask, ms: flood.ms };
+    this.last = { id: job.id, key: job.key, global: job.global, metric: job.metric ?? 'rgb', color, tol: job.tol, count: flood.count, sx, sy, mask: flood.mask, ms: flood.ms };
     return { id: job.id, kind: 'wand', status: 'ok', crop, geom, count: flood.count };
   }
 
@@ -115,8 +119,8 @@ export class FillSolver {
     const { w, h, data } = S;
     const sx = Math.max(0, Math.min(w - 1, job.sx));
     const sy = Math.max(0, Math.min(h - 1, job.sy));
-    const flood = floodSelect(data, w, h, sx, sy, job.tol, job.global, allow);
-    const res = bucketAlphaOfFlood(flood, data, w, sx, sy, job.tol, job.aa);
+    const flood = floodSelect(data, w, h, sx, sy, job.tol, job.global, allow, job.metric ?? 'rgb');
+    const res = bucketAlphaOfFlood(flood, data, w, sx, sy, job.tol, job.aa, job.metric ?? 'rgb');
     return { id: job.id, kind: 'bucket', status: 'ok', res };
   }
 }

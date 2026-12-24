@@ -5,6 +5,7 @@
 
 import type { GraphicEngine } from './GraphicEngine.ts';
 import type { Layer } from './Layer.ts';
+import { settings } from './Settings.ts';
 import type { TileGrid } from './TileGrid.ts';
 import {
   VecBounds,
@@ -24,6 +25,7 @@ import {
 } from './VectorObjects.ts';
 import { compositeObjectsRegion } from './VectorSprites.ts';
 import { CpuStack } from './VectorStackCache.ts';
+import type { ToolPlan } from './VectorTools.ts';
 
 /**
  * Stan edycji istniejącego obiektu (Manipulacja). Obiekt NIE opuszcza listy warstwy ani swojego miejsca w kolejności.
@@ -191,13 +193,27 @@ export class VectorLayerOps {
     this.paint(layer, layer.pixelGridPeek, list, null, r, this.stackFor(layer));
   }
 
+  /** Obiekty, które w tej chwili odpowiadają pikselom warstwy (bez obiektu uniesionego do podglądu nakładki): źródło widoku wektorowego. */
+  public pixelObjects(layer: Layer): VectorObject[] {
+    const ed = this.edit;
+    const hideId = !layer.editMask && ed && !ed.live && ed.lifted && ed.layerId === layer.id ? ed.original.id : null;
+    return layer.layerObjects.filter((o) => o.visible && o.id !== hideId);
+  }
+
+  /** Obiekty maski wektorowej, które odpowiadają jej pikselom (bez obiektu uniesionego do podglądu, gdy edytowana jest maska): źródło ostrego widoku maski. */
+  public maskPixelObjects(layer: Layer): VectorObject[] {
+    const ed = this.edit;
+    const hideId = layer.editMask && ed && !ed.live && ed.lifted && ed.layerId === layer.id ? ed.original.id : null;
+    return layer.maskObjects.filter((o) => o.visible && o.id !== hideId);
+  }
+
   /** Podział stosu dla trwającej edycji / przesuwania na tej warstwie (null = zwykłe składanie wszystkich obiektów). */
   private stackFor(layer: Layer, onMask = false): CpuStack | null {
     const objs = onMask ? layer.maskObjects : layer.layerObjects;
     const ed = this.edit;
     if (ed && ed.live && ed.layerId === layer.id) {
       if (ed.stack === undefined || ed.stackOnMask !== onMask) {
-        ed.stack = new CpuStack(objs.filter((o) => o.visible), new Set([ed.original.id]), this.engine.width, this.engine.height);
+        ed.stack = new CpuStack(objs.filter((o) => o.visible || o.id === ed.original.id), new Set([ed.original.id]), this.engine.width, this.engine.height);
         ed.stackOnMask = onMask;
       }
       return ed.stack;
@@ -328,10 +344,81 @@ export class VectorLayerOps {
    * Zatwierdza zmianę listy obiektów jako jedną akcję historii. Historia warstw wektorowych nie przechowuje bitmap:
    * piksele są pochodną listy obiektów, więc cofnięcie i ponowienie odtwarza zmieniony fragment z obiektów (`rebuildRect`).
    */
-  private finish(layer: Layer, description: string, objsBefore: VectorObject[], rect: VecBounds | null): void {
+  /** Obiekty zaznaczone w warstwie w kolejności warstwy (od najniższego), do operacji z menu obiektów. */
+  public selectedObjects(layerIndex: number): { layer: Layer; ids: string[]; objects: VectorObject[] } | null {
+    const layer = this.engine.layers[layerIndex];
+    if (!layer || !layer.isVector) return null;
+    const ids = this.selectedIds(layer);
+    return { layer, ids, objects: this.objectsOf(layer, ids).map(cloneVectorObject) };
+  }
+
+  /** Kolejność zaznaczonych obiektów: na wierzch, na spód, o jedno wyżej, o jedno niżej. */
+  public arrangeObjects(layerIndex: number, ids: string[], mode: 'front' | 'back' | 'forward' | 'backward'): boolean {
+    if (mode === 'forward') return this.shiftObjects(layerIndex, ids, 1);
+    if (mode === 'backward') return this.shiftObjects(layerIndex, ids, -1);
+    this.settle();
+    const layer = this.engine.layers[layerIndex];
+    if (!layer || !layer.isVector || layer.locked) return false;
+    const set = new Set(ids);
+    const picked = layer.vectorObjects.filter((o) => set.has(o.id));
+    const rest = layer.vectorObjects.filter((o) => !set.has(o.id));
+    if (picked.length === 0) return false;
+    const arr = mode === 'front' ? [...rest, ...picked] : [...picked, ...rest];
+    if (arr.every((o, i) => o === layer.vectorObjects[i])) return false;
+    const rect = this.boundsOfObjects(picked)!;
+    this.applyOp(layer, mode === 'front' ? 'Na wierzch' : 'Na spód', rect, () => {
+      layer.vectorObjects = arr;
+    });
+    return true;
+  }
+
+  /**
+   * Stosuje plan operacji (`VectorTools`) jako jedną akcję historii: usuwa `plan.remove`, podmienia `plan.replace` (po id),
+   * wstawia `plan.add` w miejsce najwyższego z obiektów `ids` (przy kopiowaniu tuż nad nim). Zaznaczeniem zostaje wynik operacji:
+   * nowe obiekty oraz obiekty wejściowe, które przetrwały. Zwraca id zaznaczonych obiektów.
+   */
+  public applyPlan(layerIndex: number, ids: string[], plan: ToolPlan, description: string): string[] {
+    this.settle();
+    const layer = this.engine.layers[layerIndex];
+    if (!layer || !layer.isVector || layer.locked) return [];
+    const input = this.objectsOf(layer, ids);
+    if (input.length === 0) return [];
+    const removed = new Set(plan.remove);
+    const repl = new Map((plan.replace ?? []).map((o) => [o.id, cloneVectorObject(o)]));
+    const add = plan.add.map(cloneVectorObject);
+    const touched: VectorObject[] = [...input.filter((o) => removed.has(o.id) || repl.has(o.id)), ...add, ...repl.values()];
+    const rect = this.boundsOfObjects(touched.length ? touched : input);
+    if (!rect) return [];
+    const topIdx = Math.max(...input.map((o) => layer.vectorObjects.indexOf(o)));
+    this.applyOp(layer, description, rect, () => {
+      const out: VectorObject[] = [];
+      const place = plan.place ?? {};
+      const placed = new Set(add.filter((a) => place[a.id] && removed.has(place[a.id])).map((a) => a.id));
+      layer.vectorObjects.forEach((o, i) => {
+        if (!removed.has(o.id)) out.push(repl.get(o.id) ?? o);
+        else out.push(...add.filter((a) => place[a.id] === o.id));
+        if (i === topIdx) out.push(...add.filter((a) => !placed.has(a.id)));
+      });
+      layer.vectorObjects = out;
+    });
+    layer.correctionsExpanded = true;
+    const keep = ids.filter((id) => !removed.has(id));
+    const sel = [...keep, ...add.map((o) => o.id)];
+    this.setSelection(layer.id, sel);
+    return sel;
+  }
+
+  private finish(layer: Layer, description: string, objsBefore: VectorObject[], rect: VecBounds | null, mergeKey?: string): void {
     const e = this.engine;
     if (rect) this.rebuild(layer, rect);
+    if (mergeKey && e.mergeVectorHistory(mergeKey, this.layerIndexOf(layer), cloneVectorObjects(layer.vectorObjects), rect)) {
+      layer.updateThumbnail();
+      e.markPixelsChanged();
+      return;
+    }
     e.pushTileAction({
+      mergeKey,
+      mergeAt: mergeKey ? Date.now() : undefined,
       type: 'tiles',
       description,
       layerIndex: this.layerIndexOf(layer),
@@ -414,7 +501,9 @@ export class VectorLayerOps {
     if (index < 0) return null;
     const original = cloneVectorObject(layer.vectorObjects[index]);
     const rect = vectorObjectBounds(original);
-    const live = this.hasVisibleAbove(layer, index);
+    // Tryb wektorowy: także obiekt na wierzchu jest edytowany „na żywo” (jak obiekt leżący niżej), więc zoom i przesuwanie
+    // przechodzą tą samą, sprawdzoną drogą, a obiekt nie jest rysowany drugi raz nakładką podglądu
+    const live = this.hasVisibleAbove(layer, index) || settings.get().vectorRender === 'vectors';
     this.edit = {
       layerId: layer.id,
       index,
@@ -473,18 +562,21 @@ export class VectorLayerOps {
   }
 
   /** Podgląd na żywo edytowanego obiektu: wstawia jego bieżący stan na właściwe miejsce i przebudowuje dotknięty obszar. */
-  public updateLive(obj: VectorObject): void {
+  public updateLive(obj: VectorObject | null): void {
     const ed = this.edit;
     if (!ed || !ed.live) return;
     const layer = this.findEditLayer();
     if (!layer) return;
     const idx = layer.vectorObjects.findIndex((o) => o.id === ed.original.id);
     if (idx < 0) return;
-    const o = cloneVectorObject(obj);
+    // obj === null: edytowany obiekt jest chwilowo pusty (np. skasowany cały tekst): znika z pikseli i z podglądu, ale
+    // zostaje na liście (zatwierdzenie go usunie, a anulowanie przywróci oryginał). Bez tego ostatnia klatka z tekstem
+    // zostawała na płótnie do końca edycji, bo pusty obiekt nie był w ogóle zgłaszany.
+    const o = cloneVectorObject(obj ?? layer.vectorObjects[idx]);
     o.id = ed.original.id;
     o.name = ed.original.name;
-    o.visible = true;
-    const key = vectorObjectLiveKey(o);
+    o.visible = obj !== null;
+    const key = obj ? vectorObjectLiveKey(o) : '\u0000hidden';
     if (key === ed.lastKey) return;
     ed.lastKey = key;
     const region = unionBounds(vectorObjectBounds(layer.vectorObjects[idx]), vectorObjectBounds(o));
@@ -595,6 +687,30 @@ export class VectorLayerOps {
     const objsBefore = cloneVectorObjects(layer.vectorObjects);
     change();
     this.finish(layer, description, objsBefore, rect);
+  }
+
+  /**
+   * Zmienia ustawienia kilku obiektów naraz (pasek opcji przy zaznaczeniu wielu obiektów, zmiana koloru). `fn` dostaje kopię
+   * obiektu i zwraca zmieniony obiekt albo null (bez zmiany). Jedna akcja historii; kolejne zmiany z tym samym `mergeKey`
+   * w krótkim odstępie (przeciąganie suwaka, wybieranie koloru) łączą się w jedną.
+   */
+  public updateObjectSettings(layerIndex: number, ids: string[], fn: (o: VectorObject) => VectorObject | null, description: string, mergeKey?: string): boolean {
+    this.settle();
+    const layer = this.engine.layers[layerIndex];
+    if (!layer || !layer.isVector || layer.locked) return false;
+    const objs = this.objectsOf(layer, ids);
+    const repl = new Map<string, VectorObject>();
+    for (const o of objs) {
+      const r = fn(cloneVectorObject(o));
+      if (r) repl.set(o.id, r);
+    }
+    if (repl.size === 0) return false;
+    const rect = this.boundsOfObjects([...objs.filter((o) => repl.has(o.id)), ...repl.values()]);
+    if (!rect) return false;
+    const objsBefore = cloneVectorObjects(layer.vectorObjects);
+    layer.vectorObjects = layer.vectorObjects.map((o) => repl.get(o.id) ?? o);
+    this.finish(layer, description, objsBefore, rect, mergeKey);
+    return true;
   }
 
   private objectsOf(layer: Layer, ids: string[]): VectorObject[] {
@@ -780,13 +896,16 @@ export class VectorLayerOps {
   }
 
   /** Ustawia przesunięcie (od stanu początkowego) i przebudowuje dotknięty obszar. */
-  public groupMoveTo(dx: number, dy: number): void {
+  /** `exact` zostawia przesunięcie bez zaokrąglania do pikseli (przy przyciąganiu do punktów obiektów). */
+  public groupMoveTo(dx: number, dy: number, exact = false): void {
     const g = this.group;
     if (!g) return;
     const layer = this.engine.layers.find((l) => l.id === g.layerId);
     if (!layer) return;
-    dx = Math.round(dx);
-    dy = Math.round(dy);
+    if (!exact) {
+      dx = Math.round(dx);
+      dy = Math.round(dy);
+    }
     if (dx === g.dx && dy === g.dy) return;
     let region: VecBounds | null = null;
     layer.vectorObjects = layer.vectorObjects.map((o) => {
@@ -907,6 +1026,40 @@ export class VectorLayerOps {
       }
     }
     if (any) this.engine.markPixelsChanged();
+  }
+
+  /** Przerysowuje obiekty tekstowe (po zainstalowaniu lub usunięciu czcionki w systemie). */
+  public refreshFonts(): void {
+    let any = false;
+    for (const layer of this.engine.layers) {
+      if (!layer.isVector) continue;
+      let u: VecBounds | null = null;
+      for (const o of [...layer.vectorObjects, ...layer.maskObjects]) {
+        if (o.kind !== 'text') continue;
+        invalidateVectorObject(o);
+        const b = vectorObjectBounds(o);
+        u = u ? { x0: Math.min(u.x0, b.x0), y0: Math.min(u.y0, b.y0), x1: Math.max(u.x1, b.x1), y1: Math.max(u.y1, b.y1) } : b;
+      }
+      if (u) {
+        any = true;
+        this.rebuild(layer, u);
+      }
+    }
+    if (any) this.engine.markPixelsChanged();
+  }
+
+  /** Nazwy czcionek użytych w tekstach dokumentu. */
+  public usedFontFamilies(): string[] {
+    const set = new Set<string>();
+    for (const layer of this.engine.layers) {
+      for (const o of [...layer.vectorObjects, ...layer.maskObjects]) {
+        if (o.kind !== 'text') continue;
+        if (o.fallback?.fontFamily) set.add(o.fallback.fontFamily);
+        if (o.settings?.fontFamily) set.add(o.settings.fontFamily);
+        for (const r of o.runs) if (r.text && r.style?.fontFamily) set.add(r.style.fontFamily);
+      }
+    }
+    return [...set];
   }
 
   public setObjectVisible(layerIndex: number, id: string, visible: boolean): void {

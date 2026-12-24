@@ -188,7 +188,7 @@ export class ChannelModel {
  * - jeden widoczny: odcienie szarości tego kanału (gdy `asGray`), inaczej tylko ten kanał w kolorze;
  * - dwa widoczne: ukryty kanał jest zerowany (czarny); brak widocznych: czerń (przezroczystość zostaje).
  */
-export function buildChannelMatrix(v: Record<ColorChannel, boolean>, asGray: boolean): number[] | null {
+function buildChannelMatrix(v: Record<ColorChannel, boolean>, asGray: boolean): number[] | null {
   const count = (v.r ? 1 : 0) + (v.g ? 1 : 0) + (v.b ? 1 : 0);
   if (count === 3) return null;
   const m = IDENTITY.slice();
@@ -239,7 +239,7 @@ export function gridContentTiles(grid: TileGrid): number {
  * Pokrycie piksela kanału to jasność × przezroczystość: biel z przezroczystością = pokrycie (tak zapisuje się zaznaczenie),
  * czerń = 0 (tak maluje pędzel i gumka w trybie szarości). Zamienia dane na „biel z przezroczystością równą pokryciu”.
  */
-export function coverageToWhite(d: Uint8ClampedArray): void {
+function coverageToWhite(d: Uint8ClampedArray): void {
   for (let i = 0; i < d.length; i += 4) {
     const a = d[i + 3];
     if (a === 0) continue;
@@ -351,11 +351,6 @@ export function combineIntoGrid(
     }
   }
   return out;
-}
-
-/** Rysuje siatkę kanału na kontekście (biel z pokryciem) w skali `s`. */
-export function drawChannelGrid(ctx: CanvasRenderingContext2D, grid: TileGrid, dw: number, dh: number): void {
-  grid.drawThumbnail(ctx, dw, dh);
 }
 
 /** Nakładka kanałów alfa na płótnie widoku (urządzenie): czerwona maska nad obrazem albo podgląd w skali szarości. */

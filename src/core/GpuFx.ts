@@ -180,8 +180,14 @@ const texPool: Record<string, Tex | undefined> = {};
 let maxTex = 0;
 let rendererName = '';
 
+/** Tylko do testów: wymusza wersję procesorową filtrów (do porównań wyniku GPU z CPU). */
+let forceOff = false;
+export function gpuTestForceOff(v: boolean): void {
+  forceOff = v;
+}
+
 function getGl(): GL | null {
-  if (disabled) return null;
+  if (disabled || forceOff) return null;
   if (gl) {
     if (gl.isContextLost()) {
       gl = null;
@@ -201,7 +207,7 @@ function getGl(): GL | null {
     const cv = document.createElement('canvas');
     cv.width = 1;
     cv.height = 1;
-    const g = cv.getContext('webgl2', { antialias: false, alpha: true, depth: false, stencil: false, preserveDrawingBuffer: false });
+    const g = cv.getContext('webgl2', { antialias: false, alpha: true, depth: false, stencil: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' });
     if (!g) {
       disabled = true;
       return null;
@@ -592,7 +598,7 @@ const FS_PT =
 uniform sampler2D uLut;
 uniform sampler2D uTbl;
 uniform int uOp;
-uniform float uP[16];
+uniform float uP[40];
 vec3 rgb2hsl(vec3 c) {
   float mx = max(c.r, max(c.g, c.b));
   float mn = min(c.r, min(c.g, c.b));
@@ -678,12 +684,68 @@ void main() {
     float after = lumf(n);
     if (after > 0.5) n = min(vec3(255.0), n * (before / after));
     r = n;
+  } else if (uOp == 8) {
+    float nr = dot(c, vec3(uP[0], uP[1], uP[2])) + uP[3];
+    if (uP[12] > 0.5) r = vec3(nr);
+    else r = vec3(nr, dot(c, vec3(uP[4], uP[5], uP[6])) + uP[7], dot(c, vec3(uP[8], uP[9], uP[10])) + uP[11]);
+  } else if (uOp == 9) {
+    r = texelFetch(uLut, ivec2(clamp(int(floor(lumf(c) + 0.5)), 0, 255), 0), 0).rgb * 255.0;
+  } else if (uOp == 10) {
+    vec3 v = c / 255.0;
+    float mx; float mid; float mn; int prim; int sec;
+    if (v.r >= v.g && v.r >= v.b) {
+      mx = v.r; prim = 0;
+      if (v.g >= v.b) { mid = v.g; mn = v.b; sec = 1; } else { mid = v.b; mn = v.g; sec = 5; }
+    } else if (v.g >= v.b) {
+      mx = v.g; prim = 2;
+      if (v.r >= v.b) { mid = v.r; mn = v.b; sec = 1; } else { mid = v.b; mn = v.r; sec = 3; }
+    } else {
+      mx = v.b; prim = 4;
+      if (v.r >= v.g) { mid = v.r; mn = v.g; sec = 5; } else { mid = v.g; mn = v.r; sec = 3; }
+    }
+    float w[9];
+    for (int k = 0; k < 9; k++) w[k] = 0.0;
+    w[prim] = mx - mid;
+    w[sec] = mid - mn;
+    float l = (mx + mn) / 2.0;
+    float ach = 1.0 - (mx - mn);
+    w[6] = max(0.0, 2.0 * l - 1.0) * ach;
+    w[8] = max(0.0, 1.0 - 2.0 * l) * ach;
+    w[7] = (1.0 - abs(2.0 * l - 1.0)) * ach;
+    vec3 ink = vec3(1.0) - v;
+    float inkK = 1.0 - mx;
+    bool rel = uP[0] > 0.5;
+    vec3 dI = vec3(0.0);
+    float dk = 0.0;
+    for (int k = 0; k < 9; k++) {
+      float wk = w[k];
+      if (wk == 0.0) continue;
+      int b0 = 1 + k * 4;
+      vec3 a = vec3(uP[b0], uP[b0 + 1], uP[b0 + 2]);
+      dI += wk * a * (rel ? ink : vec3(1.0));
+      dk += wk * uP[b0 + 3] * (rel ? inkK : 1.0);
+    }
+    r = (vec3(1.0) - (ink + dI + vec3(dk))) * 255.0;
+  } else if (uOp == 11) {
+    float mx = max(c.r, max(c.g, c.b));
+    float mn = min(c.r, min(c.g, c.b));
+    float sat = mx == 0.0 ? 0.0 : (mx - mn) / mx;
+    float a = uP[0];
+    float k = 1.0 + (a > 0.0 ? a * (1.0 - sat) : a);
+    float y = lumf(c);
+    r = vec3(y) + (c - vec3(y)) * k;
+  } else if (uOp == 12) {
+    float l = lumf(c) / 255.0;
+    float mid = uP[8];
+    float ws = l < mid ? ((mid - l) / mid) * uP[6] * 0.6 : 0.0;
+    float wh = l > mid ? ((l - mid) / (1.0 - mid)) * uP[7] * 0.6 : 0.0;
+    r = c + vec3(uP[0], uP[1], uP[2]) * ws + vec3(uP[3], uP[4], uP[5]) * wh;
   }
   o = vec4(clamp(r, 0.0, 255.0) / 255.0, s.a);
 }`;
 
 /** Operacje punktowe (korekcje) na bieżącej teksturze sesji; zwraca false, gdy nie ma sesji. */
-export function gpuPt(ops: Array<{ k: 'lut'; r: Uint8Array; g: Uint8Array; b: Uint8Array } | { k: 'fn'; id: number; p: number[]; tbl?: Float32Array }>, w: number, h: number): boolean {
+export function gpuPt(ops: Array<{ k: 'lut'; r: Uint8Array; g: Uint8Array; b: Uint8Array } | { k: 'fn'; id: number; p: number[]; tbl?: Float32Array; lut?: { r: Uint8Array; g: Uint8Array; b: Uint8Array } }>, w: number, h: number): boolean {
   if (!sess) return false;
   for (const op of ops) {
     run(new Uint8ClampedArray(0), w, h, (g, src, _fa, _fb, out) => {
@@ -699,10 +761,11 @@ export function gpuPt(ops: Array<{ k: 'lut'; r: Uint8Array; g: Uint8Array; b: Ui
           g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
         }
         const lut = new Uint8Array(256 * 4);
-        if (op.k === 'lut') for (let i = 0; i < 256; i++) {
-          lut[i * 4] = op.r[i];
-          lut[i * 4 + 1] = op.g[i];
-          lut[i * 4 + 2] = op.b[i];
+        const lt = op.k === 'lut' ? op : op.lut;
+        if (lt) for (let i = 0; i < 256; i++) {
+          lut[i * 4] = lt.r[i];
+          lut[i * 4 + 1] = lt.g[i];
+          lut[i * 4 + 2] = lt.b[i];
           lut[i * 4 + 3] = 255;
         }
         g.bindTexture(g.TEXTURE_2D, lutTex);
@@ -710,8 +773,8 @@ export function gpuPt(ops: Array<{ k: 'lut'; r: Uint8Array; g: Uint8Array; b: Ui
         g.texImage2D(g.TEXTURE_2D, 0, g.RGBA8, 256, 1, 0, g.RGBA, g.UNSIGNED_BYTE, lut);
         g.bindTexture(g.TEXTURE_2D, tblTex);
         g.texImage2D(g.TEXTURE_2D, 0, g.R32F, 256, 1, 0, g.RED, g.FLOAT, op.k === 'fn' && op.tbl ? op.tbl : new Float32Array(256));
-        const pv = new Float32Array(16);
-        if (op.k === 'fn') for (let i = 0; i < op.p.length && i < 16; i++) pv[i] = op.p[i];
+        const pv = new Float32Array(40);
+        if (op.k === 'fn') for (let i = 0; i < op.p.length && i < 40; i++) pv[i] = op.p[i];
         pass(g, pr, out, w, h, () => {
           bindIn(g, 0, src);
           g.activeTexture(g.TEXTURE1);
@@ -1080,6 +1143,25 @@ float hmAt(ivec2 p, int ch) {
   vec4 c = px(p);
   return (ch == 3 ? lumf(c.rgb) : c[ch]) * c.a / 255.0;
 }
+uint hash32(int x, int y, int seed, int ch) {
+  uint h = (uint(x) * 0x1f1f1f1fu) ^ (uint(y) * 0x2e2e2e2du) ^ (uint(seed) * 0x3c6ef372u) ^ (uint(ch + 1) * 0x7f4a7c15u);
+  h ^= h >> 16;
+  h *= 0x7feb352du;
+  h ^= h >> 15;
+  h *= 0x846ca68bu;
+  h ^= h >> 16;
+  return h;
+}
+float u01(uint h) { return float(h) / 4294967296.0; }
+float noiseValue(int ix, int iy, int seed, int ch, bool gaussian) {
+  if (!gaussian) return u01(hash32(ix, iy, seed, ch)) * 2.0 - 1.0;
+  float s = u01(hash32(ix, iy, seed, ch)) + u01(hash32(ix, iy, seed + 7919, ch)) + u01(hash32(ix, iy, seed + 15401, ch)) + u01(hash32(ix, iy, seed + 24571, ch));
+  return (s - 2.0) * 1.7320508;
+}
+vec3 noiseRgb(int ix, int iy, int seed, bool gaussian, bool mono, float amp) {
+  if (mono) return vec3(noiseValue(ix, iy, seed, 0, gaussian) * amp);
+  return vec3(noiseValue(ix, iy, seed, 0, gaussian), noiseValue(ix, iy, seed, 1, gaussian), noiseValue(ix, iy, seed, 2, gaussian)) * amp;
+}
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   vec4 s0 = texelFetch(uSrc, p, 0);
@@ -1087,7 +1169,33 @@ void main() {
   o = s0;
   vec3 r = c.rgb;
   float al = c.a;
-  if (uKind == 1) {
+  if (uKind == 6) {
+    // szum: amp gaussian mono seed docX0 docY0 inv
+    if (c.a == 0.0) return;
+    int ix = int(floor(uP[4] + (float(p.x) + 0.5) * uP[6]));
+    int iy = int(floor(uP[5] + (float(p.y) + 0.5) * uP[6]));
+    r = c.rgb + noiseRgb(ix, iy, int(uP[3]), uP[1] > 0.5, uP[2] > 0.5, uP[0]);
+  } else if (uKind == 7) {
+    // ziarno filmowe: amp size tonal mono seed docX0 docY0 inv
+    if (c.a == 0.0) return;
+    int ix = int(floor((uP[5] + (float(p.x) + 0.5) * uP[7]) / uP[1]));
+    int iy = int(floor((uP[6] + (float(p.y) + 0.5) * uP[7]) / uP[1]));
+    float k = 1.0;
+    if (uP[2] > 0.5) {
+      float l = lumf(c.rgb) / 255.0;
+      k = 4.0 * l * (1.0 - l) * 0.85 + 0.15;
+    }
+    r = c.rgb + noiseRgb(ix, iy, int(uP[4]), true, uP[3] > 0.5, uP[0] * k);
+  } else if (uKind == 8) {
+    // pikselizacja (środek komórki): size scale docX0 docY0
+    float cx = floor((uP[2] + (float(p.x) + 0.5) / uP[1]) / uP[0]);
+    float cy = floor((uP[3] + (float(p.y) + 0.5) / uP[1]) / uP[0]);
+    int mx = int(clamp(rnd(((cx + 0.5) * uP[0] - uP[2]) * uP[1] - 0.5), 0.0, float(uSize.x - 1)));
+    int my = int(clamp(rnd(((cy + 0.5) * uP[0] - uP[3]) * uP[1] - 0.5), 0.0, float(uSize.y - 1)));
+    vec4 q = floor(texelFetch(uSrc, ivec2(mx, my), 0) * 255.0 + 0.5);
+    r = q.rgb;
+    al = q.a;
+  } else if (uKind == 1) {
     // winieta: cxD cyD hw hh R round start end strength dark inv docX0 docY0
     if (c.a == 0.0) return;
     float inv = uP[10];
@@ -1188,7 +1296,7 @@ void main() {
   o = vec4(clamp(r, 0.0, 255.0) / 255.0, clamp(al, 0.0, 255.0) / 255.0);
 }`;
 
-/** Wspólny przebieg dla filtrów z FS_FX2 (1 winieta, 2 aberracja, 3 półton, 4 płaskorzeźba, 5 krawędzie). */
+/** Wspólny przebieg dla filtrów z FS_FX2 (1 winieta, 2 aberracja, 3 półton, 4 płaskorzeźba, 5 krawędzie, 6 szum, 7 ziarno filmowe, 8 pikselizacja - środek komórki). */
 export function gpuFx2(d: Uint8ClampedArray, w: number, h: number, kind: number, params: number[]): boolean {
   return run(
     d,
@@ -1203,6 +1311,229 @@ export function gpuFx2(d: Uint8ClampedArray, w: number, h: number, kind: number,
         g.uniform1i(uni(g, pr, 'uSrc'), 0);
         g.uniform1i(uni(g, pr, 'uKind'), kind);
         g.uniform1fv(uni(g, pr, 'uP[0]'), pv);
+      });
+    },
+    false
+  );
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// Filtr górnoprzepustowy, pikselizacja (średnia), mediana
+// ---------------------------------------------------------------------------------------------------------------
+
+const FS_HIGHPASS =
+  GL_HEAD +
+  `uniform sampler2D uTex;
+uniform sampler2D uSrc;
+uniform int uGray;
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec4 s = texelFetch(uSrc, p, 0);
+  o = s;
+  if (s.a == 0.0) return;
+  vec4 f = texelFetch(uTex, p, 0);
+  vec3 c = floor(s.rgb * 255.0 + 0.5);
+  vec3 b = f.a > 0.001 ? f.rgb * (255.0 / f.a) : c;
+  vec3 r = uGray == 1 ? vec3(128.0 + lum255(c - b)) : vec3(128.0) + c - b;
+  o = vec4(clamp(r, 0.0, 255.0) / 255.0, s.a);
+}`;
+
+/** Filtr górnoprzepustowy: 128 + oryginał - rozmycie Gaussa (kolor rozmycia z danych premultiplied). */
+export function gpuHighPass(d: Uint8ClampedArray, w: number, h: number, radii: number[], gray: boolean): boolean {
+  return run(d, w, h, (g, src, fa, fb, out) => {
+    premulPass(g, src, fa, w, h);
+    boxPasses(g, fa, fb, w, h, radii);
+    const pr = prog(g, 'highpass', FS_HIGHPASS);
+    pass(g, pr, out, w, h, () => {
+      bindIn(g, 0, fa);
+      bindIn(g, 1, src);
+      g.uniform1i(uni(g, pr, 'uTex'), 0);
+      g.uniform1i(uni(g, pr, 'uSrc'), 1);
+      g.uniform1i(uni(g, pr, 'uGray'), gray ? 1 : 0);
+    });
+  });
+}
+
+/** Pierwszy przebieg pikselizacji uśredniającej: sumy poziome premultiplied (RGB * alfa / 255, alfa) w obrębie komórki. */
+const FS_PIX_H =
+  GL_HEAD +
+  `uniform sampler2D uSrc;
+uniform float uSize1;
+uniform float uScale;
+uniform float uDoc;
+uniform ivec4 uB;
+uniform int uAxis;
+int cellOf(int v) { return int(floor((uDoc + (float(v) + 0.5) / uScale) / uSize1)); }
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  // uAxis 0: sumowanie wzdłuż x w wierszu p.y; 1: pionowo, po sumach z poprzedniego przebiegu
+  int self = uAxis == 0 ? p.x : p.y;
+  int lim = uAxis == 0 ? uSize.x : uSize.y;
+  int c = cellOf(self);
+  int reach = int(ceil(uSize1 * uScale)) + 2;
+  int lo = uAxis == 0 ? uB.x : uB.y;
+  int hi = uAxis == 0 ? uB.z : uB.w;
+  vec4 sum = vec4(0.0);
+  for (int k = -reach; k <= reach; k++) {
+    int q = self + k;
+    if (q < 0 || q >= lim || q < lo || q >= hi) continue;
+    if (cellOf(q) != c) continue;
+    ivec2 sp = uAxis == 0 ? ivec2(q, p.y) : ivec2(p.x, q);
+    vec4 t = texelFetch(uSrc, sp, 0);
+    if (uAxis == 0) {
+      vec4 u = floor(t * 255.0 + 0.5);
+      sum += vec4(u.rgb * (u.a / 255.0), u.a);
+    } else {
+      sum += t;
+    }
+  }
+  o = sum;
+}`;
+
+const FS_PIX_FIN =
+  GL_HEAD +
+  `uniform sampler2D uTex;
+uniform sampler2D uSrc;
+uniform float uSize1;
+uniform float uScale;
+uniform float uDocX;
+uniform float uDocY;
+uniform ivec4 uB;
+int cellOf(int v, float doc) { return int(floor((doc + (float(v) + 0.5) / uScale) / uSize1)); }
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  vec4 s0 = texelFetch(uSrc, p, 0);
+  int cx = cellOf(p.x, uDocX);
+  int cy = cellOf(p.y, uDocY);
+  int reach = int(ceil(uSize1 * uScale)) + 2;
+  float nx = 0.0;
+  float ny = 0.0;
+  for (int k = -reach; k <= reach; k++) {
+    int qx = p.x + k;
+    if (qx >= 0 && qx < uSize.x && qx >= uB.x && qx < uB.z && cellOf(qx, uDocX) == cx) nx += 1.0;
+    int qy = p.y + k;
+    if (qy >= 0 && qy < uSize.y && qy >= uB.y && qy < uB.w && cellOf(qy, uDocY) == cy) ny += 1.0;
+  }
+  float m = nx * ny;
+  if (m == 0.0) { o = s0; return; }
+  vec4 t = texelFetch(uTex, p, 0);
+  float a = t.a / m;
+  if (a < 0.001) { o = vec4(0.0); return; }
+  vec3 col = t.rgb * (255.0 / t.a);
+  o = vec4(clamp(col, 0.0, 255.0) / 255.0, clamp(a, 0.0, 255.0) / 255.0);
+}`;
+
+/** Największy (po przeskalowaniu) bok komórki pikselizacji uśredniającej liczonej na GPU. */
+export const GPU_PIXELATE_MAX_REACH = 400;
+
+/** Pikselizacja uśredniająca: dwa przebiegi sum (poziomy i pionowy) po komórkach wyrównanych do (0, 0) dokumentu. */
+export function gpuPixelateAvg(
+  d: Uint8ClampedArray,
+  w: number,
+  h: number,
+  size: number,
+  scale: number,
+  docX0: number,
+  docY0: number,
+  b: [number, number, number, number]
+): boolean {
+  if (Math.ceil(size * scale) + 2 > GPU_PIXELATE_MAX_REACH) return false;
+  return run(d, w, h, (g, src, fa, fb, out) => {
+    const pr = prog(g, 'pixh', FS_PIX_H);
+    const doPass = (from: Tex, to: Tex, axis: number) =>
+      pass(g, pr, to, w, h, () => {
+        bindIn(g, 0, from);
+        g.uniform1i(uni(g, pr, 'uSrc'), 0);
+        g.uniform1f(uni(g, pr, 'uSize1'), size);
+        g.uniform1f(uni(g, pr, 'uScale'), scale);
+        g.uniform1f(uni(g, pr, 'uDoc'), axis === 0 ? docX0 : docY0);
+        g.uniform4i(uni(g, pr, 'uB'), b[0], b[1], b[2], b[3]);
+        g.uniform1i(uni(g, pr, 'uAxis'), axis);
+      });
+    doPass(src, fa, 0);
+    doPass(fa, fb, 1);
+    const pf = prog(g, 'pixfin', FS_PIX_FIN);
+    pass(g, pf, out, w, h, () => {
+      bindIn(g, 0, fb);
+      bindIn(g, 1, src);
+      g.uniform1i(uni(g, pf, 'uTex'), 0);
+      g.uniform1i(uni(g, pf, 'uSrc'), 1);
+      g.uniform1f(uni(g, pf, 'uSize1'), size);
+      g.uniform1f(uni(g, pf, 'uScale'), scale);
+      g.uniform1f(uni(g, pf, 'uDocX'), docX0);
+      g.uniform1f(uni(g, pf, 'uDocY'), docY0);
+      g.uniform4i(uni(g, pf, 'uB'), b[0], b[1], b[2], b[3]);
+    });
+  });
+}
+
+/** Największy promień (w pikselach bufora) mediany liczonej na GPU; większe liczy procesor (koszt na piksel rośnie z kwadratem promienia). */
+export const GPU_MEDIAN_MAX = 5;
+
+const FS_MEDIAN =
+  GL_HEAD +
+  `uniform sampler2D uSrc;
+uniform int uR;
+uniform int uHw[${GPU_MEDIAN_MAX * 2 + 1}];
+vec4 px(ivec2 p) { return floor(texelFetch(uSrc, cl(p), 0) * 255.0 + 0.5); }
+void main() {
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  int total = 0;
+  int cnt = 0;
+  for (int dy = -${GPU_MEDIAN_MAX}; dy <= ${GPU_MEDIAN_MAX}; dy++) {
+    if (dy < -uR || dy > uR) continue;
+    int e = uHw[dy + uR];
+    for (int dx = -${GPU_MEDIAN_MAX + 1}; dx <= ${GPU_MEDIAN_MAX + 1}; dx++) {
+      if (dx < -e || dx > e) continue;
+      total++;
+      if (px(p + ivec2(dx, dy)).a > 0.0) cnt++;
+    }
+  }
+  // cele rang: kolor liczy się tylko z pikseli widocznych, alfa ze wszystkich
+  ivec4 kk = ivec4((cnt - 1) >> 1, (cnt - 1) >> 1, (cnt - 1) >> 1, (total - 1) >> 1);
+  ivec4 lo = ivec4(0);
+  ivec4 hi = ivec4(255);
+  for (int it = 0; it < 8; it++) {
+    ivec4 mid = (lo + hi) / 2;
+    vec4 fm = vec4(mid);
+    ivec4 cn = ivec4(0);
+    for (int dy = -${GPU_MEDIAN_MAX}; dy <= ${GPU_MEDIAN_MAX}; dy++) {
+      if (dy < -uR || dy > uR) continue;
+      int e = uHw[dy + uR];
+      for (int dx = -${GPU_MEDIAN_MAX + 1}; dx <= ${GPU_MEDIAN_MAX + 1}; dx++) {
+        if (dx < -e || dx > e) continue;
+        vec4 v = px(p + ivec2(dx, dy));
+        if (v.a > 0.0) cn.rgb += ivec3(lessThanEqual(v.rgb, fm.rgb));
+        cn.a += v.a <= fm.a ? 1 : 0;
+      }
+    }
+    for (int k = 0; k < 4; k++) {
+      if (cn[k] > kk[k]) hi[k] = mid[k];
+      else lo[k] = mid[k] + 1;
+    }
+  }
+  vec4 s = texelFetch(uSrc, p, 0);
+  if (lo.a == 0 || cnt == 0) { o = vec4(0.0); return; }
+  o = vec4(vec3(lo.rgb) / 255.0, float(lo.a) / 255.0);
+}`;
+
+/** Mediana z okrągłego sąsiedztwa (promień <= GPU_MEDIAN_MAX): kolor z pikseli widocznych, alfa ze wszystkich; `hw` = półszerokości wierszy koła. */
+export function gpuMedian(d: Uint8ClampedArray, w: number, h: number, R: number, hw: Int32Array): boolean {
+  if (R < 1 || R > GPU_MEDIAN_MAX) return false;
+  return run(
+    d,
+    w,
+    h,
+    (g, src, _fa, _fb, out) => {
+      const pr = prog(g, 'median', FS_MEDIAN);
+      const tbl = new Int32Array(GPU_MEDIAN_MAX * 2 + 1);
+      tbl.set(hw.subarray(0, 2 * R + 1));
+      pass(g, pr, out, w, h, () => {
+        bindIn(g, 0, src);
+        g.uniform1i(uni(g, pr, 'uSrc'), 0);
+        g.uniform1i(uni(g, pr, 'uR'), R);
+        g.uniform1iv(uni(g, pr, 'uHw[0]'), tbl);
       });
     },
     false

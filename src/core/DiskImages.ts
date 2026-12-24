@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { fsErrorKind } from '../platform/index.ts';
+
 /**
  * „Obraz z dysku”: obiekt inteligentny, który zamiast bitmapy niesie tylko odwołanie do pliku (`DiskImageRef`).
  * Zapis dokumentu i historia cofania przechowują wyłącznie to odwołanie; bitmapa żyje w pamięci tej sesji.
@@ -36,6 +38,25 @@ const bitmaps = new Map<string, Bmp>();
 const loading = new Map<string, Promise<void>>();
 const states = new Map<string, DiskImageState>();
 const versions = new Map<string, number>();
+/** Ostatni błąd wczytania pliku dla danego klucza (do podpisu w zastępniku i komunikatu). */
+const errors = new Map<string, string>();
+let pickError: string | null = null;
+
+function errText(err: unknown): string {
+  return String((err as { message?: unknown } | null)?.message ?? err ?? '').slice(0, 200);
+}
+
+/** Powód ostatniego nieudanego wczytania pliku (null = brak błędu). */
+function diskImageError(key: string): string | null {
+  return errors.get(key) ?? null;
+}
+
+/** Zwraca i czyści powód ostatniej nieudanej próby wstawienia pliku z okna wyboru (anulowanie nie jest błędem). */
+export function takeDiskPickError(): string | null {
+  const e = pickError;
+  pickError = null;
+  return e;
+}
 let readyHook: ((key: string) => void) | null = null;
 
 /** Wołane, gdy bitmapa pliku zostanie wczytana albo jej stan się zmieni (odświeżenie warstw). */
@@ -48,7 +69,7 @@ export function diskImageVersion(key: string): number {
   return versions.get(key) ?? 0;
 }
 
-export function diskImageState(key: string): DiskImageState {
+function diskImageState(key: string): DiskImageState {
   return bitmaps.has(key) ? 'ready' : states.get(key) ?? 'loading';
 }
 
@@ -75,11 +96,6 @@ interface TauriGlobal {
 function tauri(): TauriGlobal | null {
   const t = typeof window !== 'undefined' ? (window as unknown as { __TAURI__?: TauriGlobal }).__TAURI__ : undefined;
   return t && t.dialog && t.fs ? t : null;
-}
-
-/** Czy program działa w Tauri (systemowe okno wyboru pliku i ścieżki na dysku). */
-export function isTauriEnvironment(): boolean {
-  return tauri() !== null;
 }
 
 const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'avif'];
@@ -199,8 +215,11 @@ async function registerFromPath(path: string): Promise<DiskImageRef | null> {
     const bmp = await decode(new Blob([bytes as BlobPart], { type: mimeFor(name) }));
     const key = `path:${path}`;
     setReady(key, bmp);
+    errors.delete(key);
     return { key, name, path, w: bmp.width, h: bmp.height };
-  } catch {
+  } catch (err) {
+    pickError = errText(err) || 'nieznany błąd';
+    console.warn('[Figura] Nie udało się wczytać obrazu z dysku:', path, err);
     return null;
   }
 }
@@ -219,12 +238,16 @@ export function ensureDiskImage(ref: DiskImageRef, force = false): Promise<void>
         let bytes: Uint8Array;
         try {
           bytes = await t.fs!.readFile(ref.path);
-        } catch {
-          // zwykle brak dostępu do ścieżki z poprzedniej sesji (zakres fs): dwukrotne kliknięcie otwiera okno wyboru, które go przywraca
+        } catch (err) {
+          // brak dostępu do ścieżki (zakres fs; stały zakres opisuje TAURI.md): dwukrotne kliknięcie otwiera okno wyboru, które go przywraca.
+          // Plik, którego po prostu nie ma, to „brak pliku”, a nie prośba o dostęp.
           if (force) bitmaps.delete(ref.key);
-          setState(ref.key, 'permission');
+          errors.set(ref.key, errText(err));
+          console.warn('[Figura] Nie udało się wczytać obrazu z dysku:', ref.path, err);
+          setState(ref.key, fsErrorKind(err) === 'notfound' ? 'missing' : 'permission');
           return;
         }
+        errors.delete(ref.key);
         setReady(ref.key, await decode(new Blob([bytes as BlobPart], { type: mimeFor(ref.name) })));
         return;
       }
@@ -250,7 +273,7 @@ export function ensureDiskImage(ref: DiskImageRef, force = false): Promise<void>
 }
 
 /** Bitmapa obrazu albo null (wtedy rysowany jest zastępnik, a wczytywanie rusza w tle). */
-export function getDiskBitmap(ref: DiskImageRef): Bmp | null {
+function getDiskBitmap(ref: DiskImageRef): Bmp | null {
   const b = bitmaps.get(ref.key);
   if (b) return b;
   if (!loading.has(ref.key) && !states.has(ref.key)) void ensureDiskImage(ref);
@@ -322,6 +345,11 @@ export function drawDiskBitmap(
     ctx.textBaseline = 'middle';
     const msg = st === 'loading' ? ref.name : st === 'permission' ? `${ref.name} (kliknij dwukrotnie, aby przywrócić dostęp)` : `Brak pliku: ${ref.name}`;
     ctx.fillText(msg, 0, 0, Math.max(10, width - 8));
+    const why = st === 'loading' ? null : diskImageError(ref.key);
+    if (why) {
+      ctx.font = `${Math.max(9, fs * 0.7)}px sans-serif`;
+      ctx.fillText(why, 0, fs * 1.3, Math.max(10, width - 8));
+    }
   }
   ctx.restore();
 }

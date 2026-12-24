@@ -3,7 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { THEME_HEXES } from './ThemeHexes.ts';
+/** Wygenerowane: kolory szarości i akcentu używane w klasach interfejsu (zmienne CSS --h-RRGGBB). */
+const THEME_HEXES: string[] = ["000000", "006bb3", "007acc", "094771", "101010", "10549c", "111111", "121212", "141414", "1465b5", "181818", "191919", "1a1a1a", "1b1b1b", "1c1c1c", "1e1e1e", "222222", "232324", "242424", "252525", "252526", "262626", "282828", "2980b9", "2a2a2a", "2a2a2b", "2a2d2e", "2b2b2b", "2c2c2d", "2d2d2d", "2d2d2e", "2f2f2f", "2f2f30", "333333", "383838", "3a3a3a", "3d3d3d", "3e3e3e", "444444", "454545", "555555", "666666", "6f6f6f", "777777", "888888", "8a8a8a", "999999", "9a9a9a", "a0a0a0", "aaaaaa", "bbbbbb", "cccccc", "d4d4d4", "dddddd", "e0e0e0"];
 
 /**
  * Motywy interfejsu. Klasy w komponentach używają zmiennych CSS `--h-RRGGBB` z domyślną (ciemną) wartością,
@@ -14,7 +15,7 @@ export type ThemeId = 'white' | 'light' | 'dark' | 'black';
 export const THEME_IDS: ThemeId[] = ['white', 'light', 'dark', 'black'];
 export const THEME_LABEL: Record<ThemeId, string> = { white: 'Biały', light: 'Jasny', dark: 'Ciemny', black: 'Czarny' };
 
-export const DEFAULT_ACCENT = '#007acc';
+const DEFAULT_ACCENT = '#007acc';
 
 export const ACCENT_PRESETS: { name: string; hex: string }[] = [
   { name: 'Niebieski', hex: '#007acc' },
@@ -86,7 +87,7 @@ export function mapHex(hex: string, theme: ThemeId, accent: string = DEFAULT_ACC
 }
 
 /** Kolor tekstu „białego” (nagłówki, aktywne etykiety) w danym motywie. */
-export const themeText = (theme: ThemeId): string => (theme === 'white' ? '#111111' : theme === 'light' ? '#1b1b1b' : '#ffffff');
+const themeText = (theme: ThemeId): string => (theme === 'white' ? '#111111' : theme === 'light' ? '#1b1b1b' : '#ffffff');
 
 /**
  * Kolory „semantyczne” panelu warstw (ikony i liczniki w wierszach, przyciski oka, zaznaczone korekcje).
@@ -128,6 +129,11 @@ const LIGHT_VARS: Record<string, string> = {
   '--c-hist-b': '#2a6fd0',
   '--c-err': '#c62828',
   '--c-warn': '#8a5a00',
+  // zakładka obiektu inteligentnego na pasku tytułu (w ciemnych motywach obowiązują wartości domyślne z TitleBar)
+  '--c-smart-bg': '#f1e6c9',
+  '--c-smart-bg-a': '#f8dc9b',
+  '--c-smart-fg': '#6b4b00',
+  '--c-smart-fg-a': '#2e2000',
   '--c-badge': 'rgba(0,0,0,.07)',
   '--c-badge-h': 'rgba(0,0,0,.15)',
 };

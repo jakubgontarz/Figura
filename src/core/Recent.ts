@@ -14,6 +14,8 @@ export interface RecentItem {
   /** Czy w IndexedDB leży uchwyt pliku (przeglądarka) */
   hasHandle?: boolean;
   time: number;
+  /** Miniatura (data URL) pokazywana na ekranie powitalnym */
+  thumb?: string;
 }
 
 const KEY = 'figura.recent.v1';
@@ -114,12 +116,19 @@ export const recents = {
       hasHandle = (await idbPut(id, ref.handle)) || true;
     }
     if (!ref.path && !hasHandle) return;
-    const item: RecentItem = { id, name: ref.name, path: ref.path, hasHandle, time: Date.now() };
+    const item: RecentItem = { id, name: ref.name, path: ref.path, hasHandle, time: Date.now(), thumb: same[0]?.thumb };
     const rest = list.filter((r) => r.id !== id);
     items = [item, ...rest];
     const dropped = items.slice(MAX);
     items = items.slice(0, MAX);
     if (dropped.length) void idbClear(dropped.map((d) => d.id));
+    save();
+  },
+  /** Zapisuje miniaturę wpisu dla danego pliku (po dodaniu go do listy). */
+  setThumb(ref: FileRef, thumb: string): void {
+    const it = load().find((r) => (ref.path ? r.path === ref.path : !r.path && r.name === ref.name));
+    if (!it) return;
+    items = load().map((r) => (r === it ? { ...r, thumb } : r));
     save();
   },
   /** Zamienia wpis listy na odnośnik do pliku; null, gdy uchwyt zniknął. */
@@ -142,3 +151,30 @@ export const recents = {
     save();
   },
 };
+
+/** Miniatura dokumentu (webp/png, do 240×170 px) albo undefined, gdy się nie udało. */
+function thumbOf(engine: { getCompositeFlatCanvas(): HTMLCanvasElement }): string | undefined {
+  try {
+    const src = engine.getCompositeFlatCanvas();
+    if (!src.width || !src.height) return undefined;
+    const k = Math.min(1, 240 / src.width, 170 / src.height);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(src.width * k));
+    c.height = Math.max(1, Math.round(src.height * k));
+    const ctx = c.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(src, 0, 0, c.width, c.height);
+    return c.toDataURL('image/webp', 0.75);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Dodaje miniaturę do wpisu „Najnowsze” chwilę później, żeby nie blokować otwierania i zapisu. */
+export function queueRecentThumb(ref: FileRef, engine: { getCompositeFlatCanvas(): HTMLCanvasElement }): void {
+  setTimeout(() => {
+    const t = thumbOf(engine);
+    if (t) recents.setThumb(ref, t);
+  }, 120);
+}

@@ -23,6 +23,8 @@ import {
   CorrectionType,
   EmbossParams,
   FindEdgesParams,
+  HighPassParams,
+  MedianParams,
   GaussianBlurParams,
   MotionBlurParams,
   NoiseParams,
@@ -44,7 +46,7 @@ import {
 } from './Corrections.ts';
 import { gpuApplyStyles, gpuStylesFit, gpuStylesInSession } from './GpuStyles.ts';
 import { gpuPt, gpuReplicate, gpuSessionAbort, gpuSessionFail, gpuSessionBegin, gpuSessionEnd, gpuSessionFailed, gpuSessionActive } from './GpuFx.ts';
-import { gpuFx2, gpuGauss, gpuGlow, gpuLens, gpuMotion, gpuRadial, gpuSharpen, gpuSurface, gpuWarp } from './GpuFx.ts';
+import { GPU_MEDIAN_MAX, GPU_PIXELATE_MAX_REACH, gpuFx2, gpuGauss, gpuGlow, gpuHighPass, gpuLens, gpuMedian, gpuMotion, gpuPixelateAvg, gpuRadial, gpuSharpen, gpuSurface, gpuWarp } from './GpuFx.ts';
 import { LayerStyles, StyleFx, applyLayerStyles, stylesMargin, stylesSpread } from './Styles.ts';
 
 export interface FxBounds {
@@ -118,7 +120,7 @@ export function compileChain(list: Correction[]): Chain {
 }
 
 /** Margines (piksele dokumentu) potrzebny jednemu filtrowi. */
-export function filterMargin(c: Correction, docW: number, docH: number): number {
+function filterMargin(c: Correction, docW: number, docH: number): number {
   switch (c.type) {
     case 'gaussianBlur':
       return Math.ceil((c.params as GaussianBlurParams).radius * 3) + 2;
@@ -136,6 +138,10 @@ export function filterMargin(c: Correction, docW: number, docH: number): number 
     }
     case 'sharpen':
       return Math.ceil((c.params as SharpenParams).radius * 3) + 2;
+    case 'highPass':
+      return Math.ceil((c.params as HighPassParams).radius * 3) + 2;
+    case 'median':
+      return Math.ceil((c.params as MedianParams).radius) + 2;
     case 'pixelate':
       return Math.ceil((c.params as PixelateParams).size) + 1;
     case 'emboss':
@@ -364,7 +370,23 @@ const GPU_SESSION_FILTERS = new Set<CorrectionType>([
   'halftone',
   'emboss',
   'findEdges',
+  'highPass',
+  'median',
+  'noise',
+  'filmGrain',
+  'pixelate',
 ]);
+
+/** Czy filtr z listy GPU_SESSION_FILTERS da się wykonać na GPU przy tych parametrach (mediana i pikselizacja mają limity rozmiaru). */
+function filterGpuOk(c: Correction, scale: number): boolean {
+  if (!GPU_SESSION_FILTERS.has(c.type)) return false;
+  if (c.type === 'median') return Math.round((c.params as MedianParams).radius * scale) <= GPU_MEDIAN_MAX;
+  if (c.type === 'pixelate') {
+    const p = c.params as PixelateParams;
+    return p.mode === 'center' || Math.ceil(Math.max(1, p.size) * scale) + 2 <= GPU_PIXELATE_MAX_REACH;
+  }
+  return true;
+}
 
 const NO_DATA = new Uint8ClampedArray(0);
 
@@ -379,7 +401,7 @@ export function runChainOnCanvas(chain: Chain, cv: HTMLCanvasElement, fx: FxCont
     if (seg.k === 'pt') {
       const g = (seg.run as PtFn).gpu;
       if (!g) return false;
-    } else if (!GPU_SESSION_FILTERS.has(seg.c.type)) {
+    } else if (!filterGpuOk(seg.c, fx.scale)) {
       if (seg.c.type !== 'layerStyles' || !gpuStylesFit(seg.c.params as LayerStyles, w, h, fx.scale)) return false;
     }
   }
@@ -402,7 +424,7 @@ export function chainGpuSupported(chain: Chain, w: number, h: number, scale: num
   for (const seg of chain.segs) {
     if (seg.k === 'pt') {
       if (!(seg.run as PtFn).gpu) return false;
-    } else if (!GPU_SESSION_FILTERS.has(seg.c.type)) {
+    } else if (!filterGpuOk(seg.c, scale)) {
       if (seg.c.type !== 'layerStyles' || !gpuStylesFit(seg.c.params as LayerStyles, w, h, scale)) return false;
     }
   }
@@ -438,10 +460,16 @@ function applyFilter(c: Correction, d: Uint8ClampedArray, w: number, h: number, 
     case 'sharpen':
       rep(d, w, h, fx);
       return sharpen(d, w, h, c.params as SharpenParams, fx);
+    case 'highPass':
+      rep(d, w, h, fx);
+      return highPass(d, w, h, c.params as HighPassParams, fx);
+    case 'median':
+      rep(d, w, h, fx);
+      return median(d, w, h, c.params as MedianParams, fx);
     case 'noise':
       return noise(d, w, h, c.params as NoiseParams, fx);
     case 'pixelate':
-      if (fx.bounds && (c.params as PixelateParams).mode === 'center') replicateOutside(d, w, h, fx.bounds);
+      if ((c.params as PixelateParams).mode === 'center') rep(d, w, h, fx);
       return pixelate(d, w, h, c.params as PixelateParams, fx);
     case 'vignette':
       return vignette(d, w, h, c.params as VignetteParams, fx);
@@ -497,6 +525,132 @@ function gaussianBlur(d: Uint8ClampedArray, w: number, h: number, p: GaussianBlu
   const f = toPremul(d);
   gaussPremul(f, w, h, sigma);
   writePremul(d, f, !p.blurAlpha);
+}
+
+/**
+ * Górnoprzepustowy: piksel minus rozmyty piksel, przesunięte do szarości 128. Duże, gładkie obszary stają się szare,
+ * zostają krawędzie i drobne szczegóły. Kolor rozmycia liczony z danych premultiplied, więc brzeg obiektu nie ciemnieje.
+ */
+function highPass(d: Uint8ClampedArray, w: number, h: number, p: HighPassParams, fx: FxContext): void {
+  const sigma = p.radius * fx.scale;
+  if (w >= 2 && h >= 2 && gpuHighPass(d, w, h, sigma >= 0.35 ? boxRadii(sigma) : [], p.grayscale)) return;
+  const f = toPremul(d);
+  if (sigma >= 0.35) gaussPremul(f, w, h, sigma);
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] === 0) continue;
+    const a = f[i + 3];
+    const k = a > 0.001 ? 255 / a : 0;
+    const br = a > 0.001 ? f[i] * k : d[i];
+    const bg = a > 0.001 ? f[i + 1] * k : d[i + 1];
+    const bb = a > 0.001 ? f[i + 2] * k : d[i + 2];
+    if (p.grayscale) {
+      const v = 128 + 0.299 * (d[i] - br) + 0.587 * (d[i + 1] - bg) + 0.114 * (d[i + 2] - bb);
+      d[i] = d[i + 1] = d[i + 2] = v;
+    } else {
+      d[i] = 128 + d[i] - br;
+      d[i + 1] = 128 + d[i + 1] - bg;
+      d[i + 2] = 128 + d[i + 2] - bb;
+    }
+  }
+}
+
+/**
+ * Mediana: każdy kanał koloru piksela zastępuje mediana z okrągłego sąsiedztwa; mediana liczona jest także dla przezroczystości,
+ * więc cienkie linie i pojedyncze plamki znikają również na przezroczystej warstwie. Kolor bierze się tylko z pikseli widocznych.
+ * Przesuwane histogramy (Huang): koszt na piksel rośnie liniowo z promieniem.
+ */
+function median(d: Uint8ClampedArray, w: number, h: number, p: MedianParams, fx: FxContext): void {
+  const R = Math.round(p.radius * fx.scale);
+  if (R < 1) return;
+  const hw = new Int32Array(2 * R + 1);
+  let total = 0;
+  for (let dy = -R; dy <= R; dy++) {
+    hw[dy + R] = Math.round(Math.sqrt((R + 0.5) * (R + 0.5) - dy * dy));
+    total += 2 * hw[dy + R] + 1;
+  }
+  if (gpuSessionActive() && R > GPU_MEDIAN_MAX) {
+    gpuSessionFail();
+    return;
+  }
+  if (gpuMedian(d, w, h, R, hw)) return;
+  const src = new Uint8ClampedArray(d);
+  const kA = (total - 1) >> 1;
+  // kanały 0..2: kolor (tylko piksele widoczne), 3: alfa (wszystkie piksele okna)
+  const hist = [new Int32Array(256), new Int32Array(256), new Int32Array(256), new Int32Array(256)];
+  const med = [0, 0, 0, 0];
+  const below = [0, 0, 0, 0];
+  const add = (j: number, sign: 1 | -1) => {
+    const a = src[j + 3];
+    hist[3][a] += sign;
+    if (a < med[3]) below[3] += sign;
+    if (a === 0) return;
+    for (let c = 0; c < 3; c++) {
+      const v = src[j + c];
+      hist[c][v] += sign;
+      if (v < med[c]) below[c] += sign;
+    }
+    cnt += sign;
+  };
+  let cnt = 0;
+  for (let y = 0; y < h; y++) {
+    for (const hh of hist) hh.fill(0);
+    med.fill(0);
+    below.fill(0);
+    cnt = 0;
+    for (let dy = -R; dy <= R; dy++) {
+      const row = clampI(y + dy, 0, h - 1) * w;
+      const e = hw[dy + R];
+      for (let dx = -e; dx <= e; dx++) add((row + clampI(dx, 0, w - 1)) * 4, 1);
+    }
+    for (let x = 0; x < w; x++) {
+      if (x > 0) {
+        // przesunięcie okna o jeden piksel w prawo: z każdego wiersza koła ubywa lewy brzeg, przybywa prawy
+        for (let dy = -R; dy <= R; dy++) {
+          const row = clampI(y + dy, 0, h - 1) * w;
+          const e = hw[dy + R];
+          add((row + clampI(x - 1 - e, 0, w - 1)) * 4, -1);
+          add((row + clampI(x + e, 0, w - 1)) * 4, 1);
+        }
+      }
+      const i = (y * w + x) * 4;
+      // mediana alfy
+      let m = med[3];
+      let b = below[3];
+      let hc = hist[3];
+      while (b > kA) {
+        m--;
+        b -= hc[m];
+      }
+      while (m < 255 && b + hc[m] <= kA) {
+        b += hc[m];
+        m++;
+      }
+      med[3] = m;
+      below[3] = b;
+      if (m === 0 || cnt === 0) {
+        d[i + 3] = 0;
+        continue;
+      }
+      d[i + 3] = m;
+      const k = (cnt - 1) >> 1;
+      for (let c = 0; c < 3; c++) {
+        hc = hist[c];
+        let mc = med[c];
+        let bc = below[c];
+        while (bc > k) {
+          mc--;
+          bc -= hc[mc];
+        }
+        while (mc < 255 && bc + hc[mc] <= k) {
+          bc += hc[mc];
+          mc++;
+        }
+        med[c] = mc;
+        below[c] = bc;
+        d[i + c] = mc;
+      }
+    }
+  }
 }
 
 function motionBlur(d: Uint8ClampedArray, w: number, h: number, p: MotionBlurParams, fx: FxContext): void {
@@ -720,6 +874,7 @@ function noise(d: Uint8ClampedArray, w: number, h: number, p: NoiseParams, fx: F
   const gaussian = p.distribution === 'gaussian';
   const amp = gaussian ? p.amount * 1.28 : p.amount * 2.55;
   const inv = 1 / fx.scale;
+  if (gpuFx2(d, w, h, 6, [amp, gaussian ? 1 : 0, p.monochrome ? 1 : 0, p.seed, fx.docX0, fx.docY0, inv])) return;
   for (let y = 0; y < h; y++) {
     const iy = Math.floor(fx.docY0 + (y + 0.5) * inv);
     for (let x = 0; x < w; x++) {
@@ -747,6 +902,9 @@ function pixelate(d: Uint8ClampedArray, w: number, h: number, p: PixelateParams,
   const by0 = fx.bounds ? Math.max(0, Math.ceil(fx.bounds.y0)) : 0;
   const bx1 = fx.bounds ? Math.min(w, Math.floor(fx.bounds.x1)) : w;
   const by1 = fx.bounds ? Math.min(h, Math.floor(fx.bounds.y1)) : h;
+  if (p.mode === 'center') {
+    if (gpuFx2(d, w, h, 8, [size, s, fx.docX0, fx.docY0])) return;
+  } else if (gpuPixelateAvg(d, w, h, size, s, fx.docX0, fx.docY0, [bx0, by0, bx1, by1])) return;
   // indeks komórki piksela = floor(współrzędna dokumentu / rozmiar); komórki wyrównane do (0, 0) dokumentu
   const cellOfX = (x: number): number => Math.floor((fx.docX0 + (x + 0.5) / s) / size);
   const cellOfY = (y: number): number => Math.floor((fx.docY0 + (y + 0.5) / s) / size);
@@ -1213,6 +1371,7 @@ function filmGrain(d: Uint8ClampedArray, w: number, h: number, p: FilmGrainParam
   const size = Math.max(0.25, p.size);
   const amp = p.amount * 1.1;
   const inv = 1 / fx.scale;
+  if (gpuFx2(d, w, h, 7, [amp, size, p.tonal ? 1 : 0, p.monochrome ? 1 : 0, p.seed, fx.docX0, fx.docY0, inv])) return;
   for (let y = 0; y < h; y++) {
     const iy = Math.floor((fx.docY0 + (y + 0.5) * inv) / size);
     for (let x = 0; x < w; x++) {

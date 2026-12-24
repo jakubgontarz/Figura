@@ -10,6 +10,8 @@ import {
   SKColor,
   SKPoint,
   ShapeFillMode,
+  ShapeGradient,
+  VectorFillMode,
   StrokeAlignment,
   StrokeCornerJoin,
   StrokeDashStyle,
@@ -17,7 +19,10 @@ import {
   getCanvasCompositeOperation,
   skColorToRgbaString,
 } from './types.ts';
-import { PenNode, penAllPoints, penEndTangents, tracePenPath } from './PenPath.ts';
+import { TextureFill, textureTile, texturePattern } from './Textures.ts';
+
+const textureTileReady = (f: TextureFill) => textureTile(f);
+import { PenNode, pathRings, penAllPoints, penEndTangents, tracePenPath } from './PenPath.ts';
 
 /**
  * Okno rastra: fragment dokumentu, który faktycznie pokrywa dany kontekst (canvas + transformacja).
@@ -96,7 +101,44 @@ export function computeIsoCrop(
   return { ox: win.x + rx0 / s, oy: win.y + ry0 / s, pw, ph, s };
 }
 
-export function getDashArray(style: StrokeDashStyle, strokeWidth: number): number[] {
+/**
+ * Bez wygładzania obrys ma leżeć dokładnie na pikselach, niezależnie od tego, w którym miejscu piksela stoją węzły:
+ * współrzędną przyciągamy do piksela najbliższego węzłowi. Siatka 0,5 = środki pikseli (nieparzysta grubość, krawędzie
+ * obrysu wypadają na granicach pikseli), siatka 0 = granice pikseli (parzysta grubość albo wyrównanie do wewnątrz/zewnątrz).
+ * `noSnap` ustawia widok wektorowy: obiekt jest już przyciągnięty w pikselach dokumentu i dopiero potem przeskalowany.
+ */
+export const snapCoord = (v: number, grid: 0 | 0.5): number => (grid === 0.5 ? Math.floor(v) + 0.5 : Math.round(v));
+export const snapPoint = (q: SKPoint, grid: 0 | 0.5): SKPoint => ({ x: snapCoord(q.x, grid), y: snapCoord(q.y, grid) });
+export function snapNodes(nodes: PenNode[], grid: 0 | 0.5): PenNode[] {
+  return nodes.map((n) => {
+    const dx = snapCoord(n.x, grid) - n.x;
+    const dy = snapCoord(n.y, grid) - n.y;
+    const mv = (h: SKPoint | null | undefined) => (h ? { x: h.x + dx, y: h.y + dy } : h);
+    return { ...n, x: n.x + dx, y: n.y + dy, hin: mv(n.hin) as PenNode['hin'], hout: mv(n.hout) as PenNode['hout'] };
+  });
+}
+
+/** Krawędzie ramki figury przyciągnięte do siatki pikseli (środki dla obrysu środkowego o nieparzystej grubości, inaczej granice). */
+export function snapShapeBox(
+  center: SKPoint,
+  width: number,
+  height: number,
+  sw: number,
+  alignment: string | undefined
+): { center: SKPoint; width: number; height: number } {
+  const grid: 0 | 0.5 = alignment === 'center' && sw % 2 === 1 ? 0.5 : 0;
+  const left = snapCoord(center.x - width / 2, grid);
+  const top = snapCoord(center.y - height / 2, grid);
+  let right = snapCoord(center.x + width / 2, grid);
+  let bottom = snapCoord(center.y + height / 2, grid);
+  if (right - left < 1) right = left + 1;
+  if (bottom - top < 1) bottom = top + 1;
+  const w = right - left;
+  const h = bottom - top;
+  return { center: { x: left + w / 2, y: top + h / 2 }, width: w, height: h };
+}
+
+function getDashArray(style: StrokeDashStyle, strokeWidth: number): number[] {
   const sw = Math.max(1, strokeWidth);
   switch (style) {
     case 'dashed':
@@ -113,7 +155,7 @@ export function getDashArray(style: StrokeDashStyle, strokeWidth: number): numbe
   }
 }
 
-export function drawMarker(
+function drawMarker(
   ctx: CanvasRenderingContext2D,
   tipX: number,
   tipY: number,
@@ -257,6 +299,45 @@ function getMarkerShortenDistance(markerType: MarkerType, baseSize: number, stro
 }
 
 /**
+ * Kończy rysowanie obrysu w buforze pomocniczym: bez wygładzania progowanie alfa do 1 bitu, potem naniesienie bufora na docelowy kontekst
+ * z trybem mieszania z ustawień. Wspólne dla linii i krzywej.
+ */
+function blitIsoStroke(
+  ctx: CanvasRenderingContext2D,
+  isoCtx: CanvasRenderingContext2D,
+  isoCanvas: CanvasImageSource,
+  crop: { ox: number; oy: number; pw: number; ph: number; s: number },
+  settings: { antiAliasing: boolean; strokeColor: SKColor; blendMode: SKBlendMode },
+  sw: number
+): void {
+  const { ox, oy, pw, ph, s } = crop;
+  if (!settings.antiAliasing) {
+    // bez wygładzania: progowanie alfa do 1 bitu
+    const imgData = isoCtx.getImageData(0, 0, pw, ph);
+    const data = imgData.data;
+    const r = settings.strokeColor.r;
+    const g = settings.strokeColor.g;
+    const b = settings.strokeColor.b;
+    const a = settings.strokeColor.a;
+
+    const strokeCutoff = sw <= 1 ? 96 : sw <= 2 ? 110 : 128;
+    // jedno słowo 32-bitowe na piksel
+    const packed = packRgba(r, g, b, a);
+    const d32 = new Uint32Array(data.buffer, data.byteOffset, data.length >> 2);
+    for (let p = 0, i = 3; p < d32.length; p++, i += 4) {
+      d32[p] = data[i] >= strokeCutoff ? packed : 0;
+    }
+    isoCtx.putImageData(imgData, 0, 0);
+  }
+
+  ctx.save();
+  ctx.globalCompositeOperation = getCanvasCompositeOperation(settings.blendMode);
+  ctx.imageSmoothingEnabled = settings.antiAliasing;
+  ctx.drawImage(isoCanvas, 0, 0, pw, ph, ox, oy, pw / s, ph / s);
+  ctx.restore();
+}
+
+/**
  * Rysuje linię prostą z opcjami stylu, kreskowania, wygładzania i markerów
  */
 export function renderVectorLine(
@@ -265,15 +346,20 @@ export function renderVectorLine(
   p1: SKPoint,
   settings: LineAndCurveSettings
 ): void {
+  const sw = Math.max(1, Math.round(settings.strokeWidth));
+  const isOdd = sw % 2 === 1;
+  const hardEdges = !settings.antiAliasing;
+  if (hardEdges && !settings.noSnap) {
+    p0 = snapPoint(p0, isOdd ? 0.5 : 0);
+    p1 = snapPoint(p1, isOdd ? 0.5 : 0);
+  }
   const dx = p1.x - p0.x;
   const dy = p1.y - p0.y;
   const dist = Math.hypot(dx, dy);
 
   if (dist < 0.5) return;
 
-  const sw = Math.max(1, Math.round(settings.strokeWidth));
-  const isOdd = sw % 2 === 1;
-  const pixelOffset = isOdd ? 0.5 : 0.0;
+  const pixelOffset = 0; // obrys leży dokładnie na węzłach (bez wygładzania przyciąga je wcześniej `snapCoord`)
 
   const pad = Math.max(30, sw * (settings.markerSize || 1.0) * 4 + 30);
   const minX = Math.floor(Math.min(p0.x, p1.x) - pad);
@@ -374,30 +460,7 @@ export function renderVectorLine(
 
   isoCtx.restore();
 
-  if (!settings.antiAliasing) {
-    // bez wygładzania: progowanie alfa do 1 bitu
-    const imgData = isoCtx.getImageData(0, 0, pw, ph);
-    const data = imgData.data;
-    const r = settings.strokeColor.r;
-    const g = settings.strokeColor.g;
-    const b = settings.strokeColor.b;
-    const a = settings.strokeColor.a;
-
-    const strokeCutoff = sw <= 1 ? 96 : sw <= 2 ? 110 : 128;
-    // jedno słowo 32-bitowe na piksel
-    const packed = packRgba(r, g, b, a);
-    const d32 = new Uint32Array(data.buffer, data.byteOffset, data.length >> 2);
-    for (let p = 0, i = 3; p < d32.length; p++, i += 4) {
-      d32[p] = data[i] >= strokeCutoff ? packed : 0;
-    }
-    isoCtx.putImageData(imgData, 0, 0);
-  }
-
-  ctx.save();
-  ctx.globalCompositeOperation = getCanvasCompositeOperation(settings.blendMode);
-  ctx.imageSmoothingEnabled = settings.antiAliasing;
-  ctx.drawImage(isoCanvas, 0, 0, pw, ph, ox, oy, pw / s, ph / s);
-  ctx.restore();
+  blitIsoStroke(ctx, isoCtx, isoCanvas, crop, settings, sw);
 }
 
 /**
@@ -408,14 +471,21 @@ export function renderVectorPath(
   ctx: CanvasRenderingContext2D,
   nodes: PenNode[],
   closed: boolean,
-  settings: LineAndCurveSettings
+  settings: LineAndCurveSettings,
+  holes?: PenNode[][]
 ): void {
   if (nodes.length < 2) return;
   const isClosed = closed && nodes.length > 2;
   const sw = Math.max(0, Math.round(settings.strokeWidth));
   if (!isClosed && sw < 1) return; // krzywa otwarta bez grubości nie ma czego rysować
   const isOdd = sw % 2 === 1;
-  const pixelOffset = isOdd ? 0.5 : 0.0;
+  const hardEdges = !settings.antiAliasing;
+  if (hardEdges && !settings.noSnap) {
+    const grid: 0 | 0.5 = isClosed ? ((settings.strokeAlignment ?? 'center') === 'center' && isOdd ? 0.5 : 0) : isOdd ? 0.5 : 0;
+    nodes = snapNodes(nodes, grid);
+    if (holes) holes = holes.map((h) => snapNodes(h, grid));
+  }
+  const pixelOffset = 0; // obrys leży dokładnie na węzłach (bez wygładzania przyciąga je wcześniej `snapCoord`)
 
   const pts = penAllPoints(nodes);
   const pad = Math.max(30, sw * (settings.markerSize || 1.0) * 4 + 30);
@@ -443,8 +513,8 @@ export function renderVectorPath(
   if (isClosed) {
     // Zamknięta krzywa: obrys (środek / wewnątrz / zewnątrz) i wypełnienie, tym samym rysownikiem co figury
     const path = new Path2D();
-    tracePenPath(path, nodes, true);
-    const off = (settings.strokeAlignment ?? 'center') === 'center' && isOdd ? 0.5 : 0;
+    for (const ring of pathRings(nodes, holes)) tracePenPath(path, ring, true);
+    const off = 0;
     renderStrokeFillPath(
       ctx,
       crop,
@@ -452,7 +522,10 @@ export function renderVectorPath(
       (c) => c.translate(-ox + off, -oy + off),
       { x: ox - 4, y: oy - 4, w: pw / s + 8, h: ph / s + 8 },
       {
-        fillMode: settings.fillMode === 'primary' ? 'primary' : settings.fillMode === 'secondary' ? 'stroke-and-fill' : 'none',
+        fillMode: settings.fillMode === 'primary' ? 'primary' : settings.fillMode === 'secondary' ? 'stroke-and-fill' : settings.fillMode === 'gradient' ? 'gradient' : settings.fillMode === 'texture' ? 'texture' : 'none',
+        fillGradient: settings.fillGradient,
+        fillTexture: settings.fillTexture,
+        gradBounds: { x: loX, y: loY, w: hiX - loX, h: hiY - loY },
         strokeWidth: sw,
         strokeColor: settings.strokeColor,
         fillColor: settings.fillColor ?? settings.strokeColor,
@@ -527,36 +600,13 @@ export function renderVectorPath(
 
   isoCtx.restore();
 
-  if (!settings.antiAliasing) {
-    // bez wygładzania: progowanie alfa do 1 bitu
-    const imgData = isoCtx.getImageData(0, 0, pw, ph);
-    const data = imgData.data;
-    const r = settings.strokeColor.r;
-    const g = settings.strokeColor.g;
-    const b = settings.strokeColor.b;
-    const a = settings.strokeColor.a;
-
-    const strokeCutoff = sw <= 1 ? 96 : sw <= 2 ? 110 : 128;
-    // jedno słowo 32-bitowe na piksel
-    const packed = packRgba(r, g, b, a);
-    const d32 = new Uint32Array(data.buffer, data.byteOffset, data.length >> 2);
-    for (let p = 0, i = 3; p < d32.length; p++, i += 4) {
-      d32[p] = data[i] >= strokeCutoff ? packed : 0;
-    }
-    isoCtx.putImageData(imgData, 0, 0);
-  }
-
-  ctx.save();
-  ctx.globalCompositeOperation = getCanvasCompositeOperation(settings.blendMode);
-  ctx.imageSmoothingEnabled = settings.antiAliasing;
-  ctx.drawImage(isoCanvas, 0, 0, pw, ph, ox, oy, pw / s, ph / s);
-  ctx.restore();
+  blitIsoStroke(ctx, isoCtx, isoCanvas, crop, settings, sw);
 }
 
 /**
  * Buduje ścieżkę Path2D dla danego kształtu wyśrodkowaną w (0, 0) o zadanym wymiarze w x h
  */
-export function createShapePath(
+function createShapePath(
   shapeKind: VectorShapeSettings['shapeKind'],
   width: number,
   height: number,
@@ -832,7 +882,12 @@ function packRgba(r: number, g: number, b: number, a: number): number {
  */
 /** Parametry wspólnego rysowania obrysu i wypełnienia ścieżki (figury, zamknięta krzywa). */
 export interface StrokeFillSpec {
-  fillMode: ShapeFillMode;
+  fillMode: VectorFillMode;
+  /** Gradient i obwiednia kształtu (w układzie ścieżki) dla `fillMode: 'gradient'` */
+  fillGradient?: ShapeGradient;
+  /** Tekstura dla `fillMode: 'texture'` (kotwica wzoru: lewy górny róg `gradBounds`) */
+  fillTexture?: TextureFill;
+  gradBounds?: { x: number; y: number; w: number; h: number };
   strokeWidth: number;
   strokeColor: SKColor;
   fillColor: SKColor;
@@ -844,12 +899,121 @@ export interface StrokeFillSpec {
   lineCap?: CanvasLineCap;
 }
 
+/** Gradient natywny canvasa dla wypełnienia figury: geometria wynika z obwiedni kształtu (liniowy i lustrzany pokrywają ją całą, kołowy sięga brzegu dłuższego boku). */
+function buildFillGradient(c: CanvasRenderingContext2D, g: ShapeGradient, b: { x: number; y: number; w: number; h: number }): CanvasGradient | CanvasPattern {
+  if (g.type === 'diamond' || g.type === 'spiral-left' || g.type === 'spiral-right') return buildPixelFillGradient(c, g, b);
+  const cx = b.x + b.w / 2;
+  const cy = b.y + b.h / 2;
+  const th = (g.angle * Math.PI) / 180;
+  const dx = Math.cos(th);
+  const dy = Math.sin(th);
+  const col = (s: { color: string; alpha: number }) =>
+    `rgba(${parseInt(s.color.slice(1, 3), 16) || 0},${parseInt(s.color.slice(3, 5), 16) || 0},${parseInt(s.color.slice(5, 7), 16) || 0},${Math.max(0, Math.min(1, s.alpha / 100))})`;
+  let stops = [...g.stops].sort((a, z) => a.pos - z.pos).map((s) => ({ p: Math.max(0, Math.min(1, s.pos / 100)), c: col(s) }));
+  if (g.reverse) stops = stops.map((s) => ({ p: 1 - s.p, c: s.c })).reverse();
+  let grad: CanvasGradient;
+  if (g.type === 'radial') {
+    grad = c.createRadialGradient(cx, cy, 0, cx, cy, Math.max(1, Math.max(b.w, b.h) / 2));
+  } else if (g.type === 'conic') {
+    grad = c.createConicGradient(th, cx, cy);
+  } else {
+    const L = Math.max(1, Math.abs(b.w * dx) + Math.abs(b.h * dy));
+    grad = c.createLinearGradient(cx - (dx * L) / 2, cy - (dy * L) / 2, cx + (dx * L) / 2, cy + (dy * L) / 2);
+    if (g.type === 'reflected') {
+      // środek = pierwszy punkt, brzegi = ostatni (jak „lustrzany” w narzędziu gradientu)
+      stops = [...stops.map((s) => ({ p: 0.5 - s.p / 2, c: s.c })), ...stops.map((s) => ({ p: 0.5 + s.p / 2, c: s.c }))].sort((a, z) => a.p - z.p);
+    }
+  }
+  for (const s of stops) grad.addColorStop(s.p, s.c);
+  return grad;
+}
+
+/** Tablica 1024 kolorów (RGBA, bez premultiplikacji) z punktów gradientu; `reverse` odwraca kolejność. */
+function fillGradientLut(g: ShapeGradient): Uint8ClampedArray {
+  const st = [...g.stops].sort((a, z) => a.pos - z.pos).map((s) => ({
+    p: Math.max(0, Math.min(1, s.pos / 100)),
+    r: parseInt(s.color.slice(1, 3), 16) || 0,
+    g: parseInt(s.color.slice(3, 5), 16) || 0,
+    b: parseInt(s.color.slice(5, 7), 16) || 0,
+    a: Math.max(0, Math.min(1, s.alpha / 100)) * 255,
+  }));
+  const lut = new Uint8ClampedArray(1024 * 4);
+  let seg = 0;
+  for (let k = 0; k < 1024; k++) {
+    const t = g.reverse ? 1 - k / 1023 : k / 1023;
+    if (g.reverse) seg = 0;
+    while (seg < st.length - 2 && t > st[seg + 1].p) seg++;
+    const lo = st[Math.min(seg, st.length - 1)], hi = st[Math.min(seg + 1, st.length - 1)];
+    const f = t <= lo.p ? 0 : t >= hi.p || hi.p === lo.p ? 1 : (t - lo.p) / (hi.p - lo.p);
+    lut[k * 4] = lo.r + (hi.r - lo.r) * f;
+    lut[k * 4 + 1] = lo.g + (hi.g - lo.g) * f;
+    lut[k * 4 + 2] = lo.b + (hi.b - lo.b) * f;
+    lut[k * 4 + 3] = lo.a + (hi.a - lo.a) * f;
+  }
+  return lut;
+}
+
+/**
+ * Gradienty bez odpowiednika w canvasie (diamentowy, spirale) jako wzorek wyliczany piksel po pikselu w obwiedni kształtu
+ * (z marginesem, by wygładzony brzeg nie sięgał poza wzorek). Wzory jak w narzędziu Gradient.
+ */
+function buildPixelFillGradient(c: CanvasRenderingContext2D, g: ShapeGradient, b: { x: number; y: number; w: number; h: number }): CanvasPattern {
+  const M = 2;
+  const r = Math.min(2, 768 / Math.max(b.w + 2 * M, b.h + 2 * M, 1));
+  const pw = Math.max(1, Math.ceil((b.w + 2 * M) * r));
+  const ph = Math.max(1, Math.ceil((b.h + 2 * M) * r));
+  const cv = document.createElement('canvas');
+  cv.width = pw;
+  cv.height = ph;
+  const cctx = cv.getContext('2d')!;
+  const img = cctx.createImageData(pw, ph);
+  const d = img.data;
+  const lut = fillGradientLut(g);
+  const th = (g.angle * Math.PI) / 180;
+  const ux = Math.cos(th), uy = Math.sin(th), vx = -uy, vy = ux;
+  const hw = b.w / 2, hh = b.h / 2;
+  const twoPi = Math.PI * 2;
+  // promień: diamentowy dochodzi do najdalszego narożnika, spirala robi mniej więcej jeden obrót na dłuższym boku
+  let R = 1;
+  if (g.type === 'diamond') {
+    for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) R = Math.max(R, Math.abs(sx * hw * ux + sy * hh * uy) + Math.abs(sx * hw * vx + sy * hh * vy));
+  } else {
+    R = Math.max(1, Math.max(hw, hh));
+  }
+  const dir = g.type === 'spiral-right' ? 1 : -1;
+  for (let j = 0; j < ph; j++) {
+    const py = (j + 0.5) / r - M - hh;
+    for (let i = 0; i < pw; i++) {
+      const px = (i + 0.5) / r - M - hw;
+      let t: number;
+      if (g.type === 'diamond') {
+        t = (Math.abs(px * ux + py * uy) + Math.abs(px * vx + py * vy)) / R;
+      } else {
+        let ang = Math.atan2(px * vx + py * vy, px * ux + py * uy);
+        if (ang < 0) ang += twoPi;
+        t = Math.hypot(px, py) / R + (dir * ang) / twoPi;
+        t -= Math.floor(t);
+      }
+      const k = Math.min(1023, Math.max(0, Math.floor(t * 1023))) * 4;
+      const o = (j * pw + i) * 4;
+      d[o] = lut[k];
+      d[o + 1] = lut[k + 1];
+      d[o + 2] = lut[k + 2];
+      d[o + 3] = lut[k + 3];
+    }
+  }
+  cctx.putImageData(img, 0, 0);
+  const pat = c.createPattern(cv, 'no-repeat')!;
+  pat.setTransform(new DOMMatrix([1 / r, 0, 0, 1 / r, b.x - M, b.y - M]));
+  return pat;
+}
+
 /**
  * Rysuje ścieżkę z obrysem (wyrównanym do środka / wewnątrz / na zewnątrz) i wypełnieniem, z dokładnym podziałem
  * pokrycia brzegu (bez szczelin i podwójnej przezroczystości) albo w trybie 1-bitowym bez wygładzania.
  * `xf` ustawia przekształcenie ścieżki w buforze (po skali rastra), `clip` to prostokąt (w układzie ścieżki) obejmujący bufor.
  */
-export function renderStrokeFillPath(
+function renderStrokeFillPath(
   ctx: CanvasRenderingContext2D,
   crop: IsoCrop,
   path: Path2D,
@@ -866,6 +1030,20 @@ export function renderStrokeFillPath(
   };
   const strokeColor = settings.strokeColor;
   const fillColor = settings.fillMode === 'primary' ? settings.strokeColor : settings.fillColor;
+  const useTex = settings.fillMode === 'texture' && !!settings.fillTexture && !!settings.gradBounds && !!textureTileReady(settings.fillTexture);
+  const useGrad = useTex || (settings.fillMode === 'gradient' && !!settings.fillGradient && !!settings.gradBounds);
+  /** Styl wypełnienia: wzór tekstury albo gradient względem obwiedni kształtu */
+  const fillPaint = (c: CanvasRenderingContext2D): CanvasGradient | CanvasPattern | string =>
+    (useTex && texturePattern(c, settings.fillTexture!, settings.gradBounds!.x, settings.gradBounds!.y)) || buildFillGradient(c, settings.fillGradient!, settings.gradBounds!);
+  /** Kolory gradientu dla każdego piksela bufora (RGBA bez premultiplikacji); używane, gdy obrys dzieli pokrycie z wypełnieniem */
+  const gradBuf = (): Uint8ClampedArray => {
+    const gCtx = getScratch(2, pw, ph).ctx;
+    gCtx.scale(s, s);
+    xf(gCtx);
+    gCtx.fillStyle = fillPaint(gCtx);
+    gCtx.fillRect(clip.x, clip.y, clip.w, clip.h);
+    return gCtx.getImageData(0, 0, pw, ph).data;
+  };
 
   const joinMap: Record<StrokeCornerJoin, CanvasLineJoin> = {
     miter: 'miter',
@@ -924,7 +1102,7 @@ export function renderStrokeFillPath(
       isoCtx.save();
       isoCtx.imageSmoothingEnabled = true;
       xfd(isoCtx);
-      isoCtx.fillStyle = skColorToRgbaString(activeFillColor);
+      isoCtx.fillStyle = useGrad ? fillPaint(isoCtx) : skColorToRgbaString(activeFillColor);
       isoCtx.lineJoin = lineJoin;
       isoCtx.miterLimit = 10;
       isoCtx.lineCap = lineCap;
@@ -997,6 +1175,34 @@ export function renderStrokeFillPath(
       const bF = activeFillColor.b;
       const isOutside = settings.strokeAlignment === 'outside';
 
+      const gBuf = useGrad ? gradBuf() : null;
+      if (gBuf) {
+        // Wypełnienie gradientowe: kolor wypełnienia z bufora gradientu, podział pokrycia taki sam jak dla koloru jednolitego
+        const out = new Uint32Array(tData.buffer, tData.byteOffset, tData.length >> 2);
+        for (let p = 0, i = 0; p < out.length; p++, i += 4) {
+          const tVal = tData[i + 3];
+          if (tVal === 0) {
+            out[p] = 0;
+            continue;
+          }
+          const covT = tVal / 255;
+          const sc = sData[i + 3] / 255;
+          const covF = isOutside ? Math.min(covT, sc) : Math.max(0, covT - Math.min(covT, sc));
+          const covS = Math.max(0, covT - covF);
+          const aF = covF * (gBuf[i + 3] / 255);
+          const aS = covS * aNormS;
+          const aTotal = aF + aS;
+          if (aTotal > 0.0001) {
+            tData[i] = Math.round((aF * gBuf[i] + aS * rS) / aTotal);
+            tData[i + 1] = Math.round((aF * gBuf[i + 1] + aS * gS) / aTotal);
+            tData[i + 2] = Math.round((aF * gBuf[i + 2] + aS * bS) / aTotal);
+            tData[i + 3] = Math.round(aTotal * 255);
+          } else {
+            out[p] = 0;
+          }
+        }
+        isoCtx.putImageData(tImg, 0, 0);
+      } else {
       // Piksele w pełni pokryte wyłącznie wypełnieniem albo wyłącznie obrysem (większość powierzchni) dają dokładnie
       // kolor wypełnienia / obrysu z alfą round(a * 255), więc zapisujemy je jednym słowem 32-bitowym.
       // Piksele brzegowe są liczone pełnym wzorem mieszania.
@@ -1062,6 +1268,7 @@ export function renderStrokeFillPath(
       }
 
       isoCtx.putImageData(tImg, 0, 0);
+      }
     }
   } else {
     // ---- Wygładzanie wyłączone: krawędzie 1-bitowe, narożniki miter/round/bevel, bez szczelin ----
@@ -1148,6 +1355,8 @@ export function renderStrokeFillPath(
     const strokeCutoff = sw <= 1 ? 55 : sw <= 2 ? 80 : 128;
     const fillCutoff = 128;
     const fillIsPrimary = settings.fillMode === 'primary';
+    const gBuf = useGrad && hasFill ? gradBuf() : null;
+    const fillAt = (i: number) => (gBuf ? packRgba(gBuf[i - 3], gBuf[i - 2], gBuf[i - 1], gBuf[i]) : fillPacked);
 
     for (let p = 0, i = 3; p < out32.length; p++, i += 4) {
       const fCov = fMaskData[i];
@@ -1159,13 +1368,13 @@ export function renderStrokeFillPath(
         if (sCov >= strokeCutoff) res = strokePacked;
       } else if (!hasStroke) {
         // Tylko wypełnienie
-        if (fCov >= fillCutoff) res = fillPacked;
+        if (fCov >= fillCutoff) res = fillAt(i);
       } else if (fillIsPrimary) {
         // Zarówno obrys jak i wypełnienie, kolor główny
         if (fCov + sCov >= 128 || sCov >= strokeCutoff) res = strokePacked;
       } else if (fCov + sCov >= 128 || sCov >= strokeCutoff) {
         // stroke-and-fill: obrys w kolorze obrysu, wypełnienie w kolorze wypełnienia
-        res = sCov >= fCov ? strokePacked : fillPacked;
+        res = sCov >= fCov ? strokePacked : fillAt(i);
       }
       out32[p] = res;
     }
@@ -1193,6 +1402,14 @@ export function renderVectorShape(
   if (width <= 0 || height <= 0) return;
 
   const sw = Math.max(0, settings.strokeWidth);
+  const hardEdges = !settings.antiAliasing;
+  const isAxisAligned = Math.abs(angle) < 0.001;
+  if (hardEdges && !settings.noSnap && isAxisAligned) {
+    const box = snapShapeBox(center, width, height, sw, settings.strokeAlignment);
+    center = box.center;
+    width = box.width;
+    height = box.height;
+  }
   const pad = Math.max(30, sw * 3 + 30);
   const diag = Math.ceil(Math.hypot(width, height) + pad * 2);
 
@@ -1208,9 +1425,7 @@ export function renderVectorShape(
   const centerXOnIso = center.x - crop.ox;
   const centerYOnIso = center.y - crop.oy;
 
-  const isAxisAligned = Math.abs(angle) < 0.001;
-  const centerPixelOffset =
-    settings.strokeAlignment === 'center' && sw % 2 === 1 && isAxisAligned ? 0.5 : 0;
+  const centerPixelOffset = 0;
 
   const path = createShapePath(settings.shapeKind, width, height, settings);
   const big = diag * 2;
@@ -1224,6 +1439,6 @@ export function renderVectorShape(
       c.scale(flipX ? -1 : 1, flipY ? -1 : 1);
     },
     { x: -big, y: -big, w: big * 2, h: big * 2 },
-    settings
+    { ...settings, gradBounds: { x: -width / 2, y: -height / 2, w: width, h: height } }
   );
 }

@@ -15,8 +15,9 @@
  * Kolejne operacje oparte na tablicach LUT są łączone w jedną tablicę.
  */
 
-import type { LayerStyles } from './Styles.ts';
-import { defaultStyles } from './Styles.ts';
+import type { LayerStyles, GradStop } from './Styles.ts';
+import { defaultStyles, gradientLut } from './Styles.ts';
+import { reviveStops } from './GradientPresets.ts';
 
 export type CorrectionType =
   | 'brightnessContrast'
@@ -31,17 +32,24 @@ export type CorrectionType =
   | 'threshold'
   | 'posterize'
   | 'temperatureTint'
+  | 'vibrance'
+  | 'splitToning'
+  | 'gradientMap'
+  | 'channelMixer'
+  | 'selectiveColor'
   // filtry (operacje na sąsiedztwie pikseli; patrz Filters.ts)
   | 'gaussianBlur'
   | 'motionBlur'
   | 'radialBlur'
   | 'sharpen'
+  | 'highPass'
   | 'noise'
   | 'pixelate'
   | 'vignette'
   | 'emboss'
   | 'findEdges'
   | 'surfaceBlur'
+  | 'median'
   | 'lensBlur'
   | 'chromaticAberration'
   | 'halftone'
@@ -181,6 +189,62 @@ export interface TemperatureTintParams {
   preserveLuminosity: boolean;
 }
 
+export interface VibranceParams {
+  /** -100..100: dodatnia zwiększa nasycenie głównie barw przygaszonych, ujemna wyszarza wszystko równomiernie */
+  amount: number;
+}
+
+export interface SplitToningParams {
+  /** odcień cieni 0..360° i siła 0..100 % */
+  shadowHue: number;
+  shadowAmount: number;
+  /** odcień świateł 0..360° i siła 0..100 % */
+  highlightHue: number;
+  highlightAmount: number;
+  /** -100..100: przesuwa granicę między cieniami a światłami (dodatnia = więcej świateł) */
+  balance: number;
+}
+
+export interface GradientMapParams {
+  /** punkty gradientu (ten sam model co w „Nakładce gradientu”); krycie punktów jest pomijane */
+  stops: GradStop[];
+  /** odwraca kierunek: cienie dostają kolor końca gradientu */
+  reverse: boolean;
+}
+
+/** Jeden kanał wyjściowy miksera: udział kanałów wejściowych (-200..200 %) i stała (-100..100 %). */
+export interface ChannelMixerRow {
+  red: number;
+  green: number;
+  blue: number;
+  constant: number;
+}
+
+export interface ChannelMixerParams {
+  /** true = jeden kanał szary (z wiersza `gray`) zamiast trzech wyjściowych */
+  monochrome: boolean;
+  red: ChannelMixerRow;
+  green: ChannelMixerRow;
+  blue: ChannelMixerRow;
+  gray: ChannelMixerRow;
+}
+
+/** Korekta jednego zakresu kolorów: zmiana ilości farb CMYK, -100..100 %. */
+export interface SelectiveColorRange {
+  cyan: number;
+  magenta: number;
+  yellow: number;
+  black: number;
+}
+
+export type SelectiveRangeId = 'reds' | 'yellows' | 'greens' | 'cyans' | 'blues' | 'magentas' | 'whites' | 'neutrals' | 'blacks';
+export const SELECTIVE_RANGES: SelectiveRangeId[] = ['reds', 'yellows', 'greens', 'cyans', 'blues', 'magentas', 'whites', 'neutrals', 'blacks'];
+
+export interface SelectiveColorParams extends Record<SelectiveRangeId, SelectiveColorRange> {
+  /** relative = zmiana proporcjonalna do ilości farby w pikselu, absolute = bezwzględna */
+  mode: 'relative' | 'absolute';
+}
+
 // --- Filtry (wymiary w pikselach dokumentu) ---
 
 export interface GaussianBlurParams {
@@ -218,6 +282,18 @@ export interface SharpenParams {
   threshold: number;
   /** wyostrza tylko jasność (bez kolorowych obwódek) */
   luminanceOnly: boolean;
+}
+
+export interface HighPassParams {
+  /** 0.1..100 px: detale większe od promienia są usuwane, zostają krawędzie i drobne szczegóły na szarym tle */
+  radius: number;
+  /** wynik w odcieniach szarości (tylko jasność) */
+  grayscale: boolean;
+}
+
+export interface MedianParams {
+  /** 1..30 px */
+  radius: number;
 }
 
 export interface NoiseParams {
@@ -368,6 +444,8 @@ export interface CorrectionParamsMap {
   motionBlur: MotionBlurParams;
   radialBlur: RadialBlurParams;
   sharpen: SharpenParams;
+  highPass: HighPassParams;
+  median: MedianParams;
   noise: NoiseParams;
   pixelate: PixelateParams;
   vignette: VignetteParams;
@@ -385,6 +463,11 @@ export interface CorrectionParamsMap {
   threshold: ThresholdParams;
   posterize: PosterizeParams;
   temperatureTint: TemperatureTintParams;
+  vibrance: VibranceParams;
+  splitToning: SplitToningParams;
+  gradientMap: GradientMapParams;
+  channelMixer: ChannelMixerParams;
+  selectiveColor: SelectiveColorParams;
   layerStyles: LayerStyles;
 }
 
@@ -405,6 +488,8 @@ const defaultCurve = (): CurvePoint[] => [
   { x: 0, y: 0 },
   { x: 255, y: 255 },
 ];
+const defaultMixerRow = (red = 0, green = 0, blue = 0): ChannelMixerRow => ({ red, green, blue, constant: 0 });
+const defaultSelective = (): SelectiveColorRange => ({ cyan: 0, magenta: 0, yellow: 0, black: 0 });
 const defaultRange = (): ColorBalanceRange => ({ cyanRed: 0, magentaGreen: 0, yellowBlue: 0 });
 
 const DEFAULTS: { [K in CorrectionType]: () => CorrectionParamsMap[K] } = {
@@ -427,10 +512,40 @@ const DEFAULTS: { [K in CorrectionType]: () => CorrectionParamsMap[K] } = {
   threshold: () => ({ level: 128, mode: 'luminance', invert: false }),
   posterize: () => ({ levels: 4, mode: 'channels' }),
   temperatureTint: () => ({ temperature: 0, tint: 0, preserveLuminosity: true }),
+  vibrance: () => ({ amount: 0 }),
+  splitToning: () => ({ shadowHue: 220, shadowAmount: 30, highlightHue: 40, highlightAmount: 30, balance: 0 }),
+  gradientMap: () => ({
+    stops: [
+      { pos: 0, color: '#000000', alpha: 100 },
+      { pos: 100, color: '#ffffff', alpha: 100 },
+    ],
+    reverse: false,
+  }),
+  channelMixer: () => ({
+    monochrome: false,
+    red: defaultMixerRow(100, 0, 0),
+    green: defaultMixerRow(0, 100, 0),
+    blue: defaultMixerRow(0, 0, 100),
+    gray: defaultMixerRow(40, 40, 20),
+  }),
+  selectiveColor: () => ({
+    mode: 'relative',
+    reds: defaultSelective(),
+    yellows: defaultSelective(),
+    greens: defaultSelective(),
+    cyans: defaultSelective(),
+    blues: defaultSelective(),
+    magentas: defaultSelective(),
+    whites: defaultSelective(),
+    neutrals: defaultSelective(),
+    blacks: defaultSelective(),
+  }),
   gaussianBlur: () => ({ radius: 5, blurAlpha: true }),
   motionBlur: () => ({ angle: 0, distance: 20, centered: true }),
   radialBlur: () => ({ mode: 'spin', amount: 10, centerX: 50, centerY: 50, quality: 'good' }),
   sharpen: () => ({ amount: 100, radius: 1.5, threshold: 0, luminanceOnly: true }),
+  highPass: () => ({ radius: 3, grayscale: false }),
+  median: () => ({ radius: 2 }),
   noise: () => ({ amount: 20, distribution: 'gaussian', monochrome: false, seed: 1 }),
   pixelate: () => ({ size: 12, mode: 'average' }),
   vignette: () => ({ amount: -60, size: 40, softness: 60, roundness: 30, centerX: 50, centerY: 50 }),
@@ -481,7 +596,7 @@ export interface CorrectionDefinition {
   name: string;
   /** Kontrolki generowane z opisu; brak = dedykowany edytor (poziomy, krzywe, balans kolorów) */
   controls?: ControlDef[];
-  editor?: 'levels' | 'curves' | 'colorBalance';
+  editor?: 'levels' | 'curves' | 'colorBalance' | 'selectiveColor' | 'channelMixer' | 'gradientMap';
 }
 
 export const CORRECTION_DEFS: CorrectionDefinition[] = [
@@ -537,6 +652,8 @@ export const CORRECTION_DEFS: CorrectionDefinition[] = [
   { type: 'levels', name: 'Poziomy', editor: 'levels' },
   { type: 'curves', name: 'Krzywe', editor: 'curves' },
   { type: 'colorBalance', name: 'Balans kolorów', editor: 'colorBalance' },
+  { type: 'selectiveColor', name: 'Kolory selektywne', editor: 'selectiveColor' },
+  { type: 'channelMixer', name: 'Mikser kanałów', editor: 'channelMixer' },
   {
     type: 'shadowsHighlights',
     name: 'Cienie / Półtony / Światła',
@@ -600,6 +717,7 @@ export const CORRECTION_DEFS: CorrectionDefinition[] = [
       },
     ],
   },
+  { type: 'gradientMap', name: 'Mapa gradientu', editor: 'gradientMap' },
   {
     type: 'temperatureTint',
     name: 'Temperatura i odcień',
@@ -607,6 +725,22 @@ export const CORRECTION_DEFS: CorrectionDefinition[] = [
       { kind: 'slider', key: 'temperature', label: 'Temperatura', min: -100, max: 100, step: 1 },
       { kind: 'slider', key: 'tint', label: 'Odcień', min: -100, max: 100, step: 1 },
       { kind: 'checkbox', key: 'preserveLuminosity', label: 'Zachowaj luminancję' },
+    ],
+  },
+  {
+    type: 'vibrance',
+    name: 'Jaskrawość',
+    controls: [{ kind: 'slider', key: 'amount', label: 'Jaskrawość', min: -100, max: 100, step: 1 }],
+  },
+  {
+    type: 'splitToning',
+    name: 'Tonowanie podzielone',
+    controls: [
+      { kind: 'slider', key: 'shadowHue', label: 'Cienie: odcień', min: 0, max: 360, step: 1, unit: '°' },
+      { kind: 'slider', key: 'shadowAmount', label: 'Cienie: siła', min: 0, max: 100, step: 1, unit: '%' },
+      { kind: 'slider', key: 'highlightHue', label: 'Światła: odcień', min: 0, max: 360, step: 1, unit: '°' },
+      { kind: 'slider', key: 'highlightAmount', label: 'Światła: siła', min: 0, max: 100, step: 1, unit: '%' },
+      { kind: 'slider', key: 'balance', label: 'Balans', min: -100, max: 100, step: 1 },
     ],
   },
 ];
@@ -665,6 +799,14 @@ export const FILTER_DEFS: CorrectionDefinition[] = [
       { kind: 'slider', key: 'radius', label: 'Promień', min: 0.1, max: 50, step: 0.1, decimals: 1, unit: ' px' },
       { kind: 'slider', key: 'threshold', label: 'Próg', min: 0, max: 255, step: 1 },
       { kind: 'checkbox', key: 'luminanceOnly', label: 'Tylko jasność (bez kolorowych obwódek)' },
+    ],
+  },
+  {
+    type: 'highPass',
+    name: 'Górnoprzepustowy',
+    controls: [
+      { kind: 'slider', key: 'radius', label: 'Promień', min: 0.1, max: 100, step: 0.1, decimals: 1, unit: ' px' },
+      { kind: 'checkbox', key: 'grayscale', label: 'Wynik w odcieniach szarości' },
     ],
   },
   {
@@ -748,6 +890,11 @@ export const FILTER_DEFS: CorrectionDefinition[] = [
       { kind: 'slider', key: 'radius', label: 'Promień', min: 1, max: 20, step: 1, unit: ' px' },
       { kind: 'slider', key: 'threshold', label: 'Próg krawędzi', min: 1, max: 100, step: 1 },
     ],
+  },
+  {
+    type: 'median',
+    name: 'Mediana',
+    controls: [{ kind: 'slider', key: 'radius', label: 'Promień', min: 1, max: 30, step: 1, unit: ' px' }],
   },
   {
     type: 'lensBlur',
@@ -865,7 +1012,7 @@ export const FILTER_DEFS: CorrectionDefinition[] = [
 ];
 
 /** Filtry = korekcje operujące na sąsiedztwie pikseli (wymagają kontekstu: patrz Filters.ts). */
-export const FILTER_TYPES: ReadonlySet<CorrectionType> = new Set(FILTER_DEFS.map((d) => d.type));
+const FILTER_TYPES: ReadonlySet<CorrectionType> = new Set(FILTER_DEFS.map((d) => d.type));
 export const isFilterType = (t: CorrectionType): boolean => FILTER_TYPES.has(t) || t === 'layerStyles';
 
 export function getCorrectionDef(type: CorrectionType): CorrectionDefinition {
@@ -894,7 +1041,7 @@ export function cloneParams<T>(p: T): T {
   return JSON.parse(JSON.stringify(p)) as T;
 }
 
-export function cloneCorrection(c: Correction): Correction {
+function cloneCorrection(c: Correction): Correction {
   return { id: c.id, type: c.type, enabled: c.enabled, params: cloneParams(c.params) };
 }
 
@@ -933,7 +1080,7 @@ function sanitizeCurve(raw: unknown): CurvePoint[] {
 }
 
 /** Odtwarza korekcję z danych zapisanych w pliku; zwraca null dla nieznanego typu. */
-export function reviveCorrection(raw: unknown): Correction | null {
+function reviveCorrection(raw: unknown): Correction | null {
   if (!isPlainObject(raw)) return null;
   const type = raw.type as CorrectionType;
   if (!CORRECTION_DEFS.some((d) => d.type === type) && !FILTER_DEFS.some((d) => d.type === type)) return null;
@@ -941,6 +1088,10 @@ export function reviveCorrection(raw: unknown): Correction | null {
   if (type === 'curves') {
     const rp = isPlainObject(raw.params) && isPlainObject((raw.params as any).channels) ? (raw.params as any).channels : {};
     for (const ch of ['rgb', 'r', 'g', 'b'] as ChannelId[]) params.channels[ch] = sanitizeCurve(rp[ch]);
+  }
+  if (type === 'gradientMap') {
+    const rp = isPlainObject(raw.params) ? (raw.params as any).stops : undefined;
+    params.stops = reviveStops(rp) ?? defaultParams('gradientMap').stops;
   }
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : newCorrectionId(),
@@ -967,11 +1118,11 @@ export function reviveCorrections(raw: unknown): Correction[] {
 type Lut = Uint8Array;
 
 /** Opis operacji punktowej dla GPU: tablice LUT albo numer funkcji shadera z parametrami. */
-export type GpuPtOp = { k: 'lut'; r: Uint8Array; g: Uint8Array; b: Uint8Array } | { k: 'fn'; id: number; p: number[]; tbl?: Float32Array };
+export type GpuPtOp = { k: 'lut'; r: Uint8Array; g: Uint8Array; b: Uint8Array } | { k: 'fn'; id: number; p: number[]; tbl?: Float32Array; lut?: { r: Uint8Array; g: Uint8Array; b: Uint8Array } };
 
 type Op =
   | { kind: 'lut'; r: Lut; g: Lut; b: Lut }
-  | { kind: 'fn'; run: (d: Uint8ClampedArray) => void; gpu?: { id: number; p: number[]; tbl?: Float32Array } };
+  | { kind: 'fn'; run: (d: Uint8ClampedArray) => void; gpu?: { id: number; p: number[]; tbl?: Float32Array; lut?: { r: Uint8Array; g: Uint8Array; b: Uint8Array } } };
 
 const clamp01 = (x: number): number => (x < 0 ? 0 : x > 1 ? 1 : x);
 
@@ -1392,6 +1543,219 @@ function compileTemperatureTint(p: TemperatureTintParams): Op | null {
   };
 }
 
+function compileVibrance(p: VibranceParams): Op | null {
+  const a = p.amount / 100;
+  if (!a) return null;
+  return {
+    kind: 'fn',
+    gpu: { id: 11, p: [a] },
+    run(d) {
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] === 0) continue;
+        const r = d[i], g = d[i + 1], b = d[i + 2];
+        const mx = Math.max(r, g, b);
+        const mn = Math.min(r, g, b);
+        const sat = mx === 0 ? 0 : (mx - mn) / mx;
+        // dodatnia: mocniej przygaszone barwy (nasycone prawie bez zmian); ujemna: równomiernie
+        const k = 1 + (a > 0 ? a * (1 - sat) : a);
+        const y = 0.299 * r + 0.587 * g + 0.114 * b;
+        d[i] = y + (r - y) * k;
+        d[i + 1] = y + (g - y) * k;
+        d[i + 2] = y + (b - y) * k;
+      }
+    },
+  };
+}
+
+function compileSplitToning(p: SplitToningParams): Op | null {
+  const sa = p.shadowAmount / 100;
+  const ha = p.highlightAmount / 100;
+  if (!sa && !ha) return null;
+  // kolory tonów jako przesunięcia RGB o zerowej luminancji (zmieniają barwę, nie jasność)
+  const tone = (hueDeg: number): [number, number, number] => {
+    hslToRgb((((hueDeg % 360) + 360) % 360) / 360, 1, 0.5);
+    const y = 0.299 * _r + 0.587 * _g + 0.114 * _b;
+    return [(_r - y) * 255, (_g - y) * 255, (_b - y) * 255];
+  };
+  const [sr, sg, sb] = tone(p.shadowHue);
+  const [hr, hg, hb] = tone(p.highlightHue);
+  const mid = Math.max(0.05, Math.min(0.95, 0.5 - p.balance / 250));
+  return {
+    kind: 'fn',
+    gpu: { id: 12, p: [sr, sg, sb, hr, hg, hb, sa, ha, mid] },
+    run(d) {
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] === 0) continue;
+        const l = (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]) / 255;
+        const ws = l < mid ? ((mid - l) / mid) * sa * 0.6 : 0;
+        const wh = l > mid ? ((l - mid) / (1 - mid)) * ha * 0.6 : 0;
+        d[i] += sr * ws + hr * wh;
+        d[i + 1] += sg * ws + hg * wh;
+        d[i + 2] += sb * ws + hb * wh;
+      }
+    },
+  };
+}
+
+/** Mapa gradientu: luminancja piksela wybiera kolor z gradientu (krycie punktów pomijane, alfa warstwy bez zmian). */
+function compileGradientMap(p: GradientMapParams): Op | null {
+  const lut = gradientLut(p.stops, p.reverse);
+  const r = new Uint8Array(256);
+  const g = new Uint8Array(256);
+  const b = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) {
+    r[i] = Math.round(lut[i * 4] * 255);
+    g[i] = Math.round(lut[i * 4 + 1] * 255);
+    b[i] = Math.round(lut[i * 4 + 2] * 255);
+  }
+  return {
+    kind: 'fn',
+    gpu: { id: 9, p: [], lut: { r, g, b } },
+    run(d) {
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] === 0) continue;
+        const y = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+        d[i] = r[y];
+        d[i + 1] = g[y];
+        d[i + 2] = b[y];
+      }
+    },
+  };
+}
+
+/** Mikser kanałów: każdy kanał wyjściowy to suma kanałów wejściowych (%) i stałej; tryb monochromatyczny daje szarość. */
+function compileChannelMixer(p: ChannelMixerParams): Op | null {
+  const row = (m: ChannelMixerRow) => [m.red / 100, m.green / 100, m.blue / 100, (m.constant / 100) * 255];
+  const identity = (m: ChannelMixerRow, k: 0 | 1 | 2) => m.constant === 0 && [m.red, m.green, m.blue].every((v, i) => v === (i === k ? 100 : 0));
+  if (!p.monochrome && identity(p.red, 0) && identity(p.green, 1) && identity(p.blue, 2)) return null;
+  const mono = p.monochrome;
+  const [rr, rg, rb, rc] = row(mono ? p.gray : p.red);
+  const [gr, gg, gb, gc] = row(p.green);
+  const [br, bg, bb, bc] = row(p.blue);
+  return {
+    kind: 'fn',
+    gpu: { id: 8, p: [rr, rg, rb, rc, gr, gg, gb, gc, br, bg, bb, bc, mono ? 1 : 0] },
+    run(d) {
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] === 0) continue;
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        const nr = r * rr + g * rg + b * rb + rc;
+        if (mono) {
+          d[i] = d[i + 1] = d[i + 2] = nr;
+        } else {
+          d[i] = nr;
+          d[i + 1] = r * gr + g * gg + b * gb + gc;
+          d[i + 2] = r * br + g * bg + b * bb + bc;
+        }
+      }
+    },
+  };
+}
+
+/**
+ * Kolory selektywne. Piksel rozkłada się na część bezbarwną (najmniejszy kanał) oraz barwę podstawową (czerwień, zieleń lub
+ * błękit: różnica największego i środkowego kanału) i dopełniającą (żółć, cyjan lub magenta: różnica środkowego i najmniejszego).
+ * Wagi bieli, neutralnych i czerni zależą od jasności części bezbarwnej. Zmiany farb CMYK sumują się z wagami zakresów.
+ */
+function compileSelectiveColor(p: SelectiveColorParams): Op | null {
+  const rel = p.mode === 'relative';
+  const any = SELECTIVE_RANGES.some((k) => p[k].cyan || p[k].magenta || p[k].yellow || p[k].black);
+  if (!any) return null;
+  // zakresy: 0 reds, 1 yellows, 2 greens, 3 cyans, 4 blues, 5 magentas, 6 whites, 7 neutrals, 8 blacks
+  const A = SELECTIVE_RANGES.map((k) => [p[k].cyan / 100, p[k].magenta / 100, p[k].yellow / 100, p[k].black / 100]);
+  const w = new Float64Array(9);
+  const gp: number[] = [rel ? 1 : 0];
+  for (const a of A) gp.push(a[0], a[1], a[2], a[3]);
+  return {
+    kind: 'fn',
+    gpu: { id: 10, p: gp },
+    run(d) {
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] === 0) continue;
+        const r = d[i] / 255;
+        const g = d[i + 1] / 255;
+        const b = d[i + 2] / 255;
+        // porządek kanałów: największy (barwa podstawowa), środkowy i najmniejszy; remisy rozstrzyga kolejność R, G, B
+        let mx: number;
+        let mid: number;
+        let mn: number;
+        let prim: number;
+        let sec: number;
+        if (r >= g && r >= b) {
+          mx = r;
+          prim = 0;
+          if (g >= b) {
+            mid = g;
+            mn = b;
+            sec = 1;
+          } else {
+            mid = b;
+            mn = g;
+            sec = 5;
+          }
+        } else if (g >= b) {
+          mx = g;
+          prim = 2;
+          if (r >= b) {
+            mid = r;
+            mn = b;
+            sec = 1;
+          } else {
+            mid = b;
+            mn = r;
+            sec = 3;
+          }
+        } else {
+          mx = b;
+          prim = 4;
+          if (r >= g) {
+            mid = r;
+            mn = g;
+            sec = 5;
+          } else {
+            mid = g;
+            mn = r;
+            sec = 3;
+          }
+        }
+        w.fill(0);
+        w[prim] = mx - mid;
+        w[sec] = mid - mn;
+        const chroma = mx - mn;
+        // część bezbarwna: biel / neutralne / czerń wg jasności
+        const l = (mx + mn) / 2;
+        const ach = 1 - chroma;
+        w[6] = Math.max(0, 2 * l - 1) * ach;
+        w[8] = Math.max(0, 1 - 2 * l) * ach;
+        w[7] = (1 - Math.abs(2 * l - 1)) * ach;
+        // ilość farb w pikselu
+        const ink0 = 1 - r;
+        const ink1 = 1 - g;
+        const ink2 = 1 - b;
+        const inkK = 1 - mx;
+        let dc = 0;
+        let dm = 0;
+        let dy = 0;
+        let dk = 0;
+        for (let k = 0; k < 9; k++) {
+          const wk = w[k];
+          if (!wk) continue;
+          const a = A[k];
+          dc += wk * a[0] * (rel ? ink0 : 1);
+          dm += wk * a[1] * (rel ? ink1 : 1);
+          dy += wk * a[2] * (rel ? ink2 : 1);
+          dk += wk * a[3] * (rel ? inkK : 1);
+        }
+        d[i] = (1 - (ink0 + dc + dk)) * 255;
+        d[i + 1] = (1 - (ink1 + dm + dk)) * 255;
+        d[i + 2] = (1 - (ink2 + dy + dk)) * 255;
+      }
+    },
+  };
+}
+
 function compileOne(c: Correction): Op | null {
   switch (c.type) {
     case 'brightnessContrast':
@@ -1418,6 +1782,16 @@ function compileOne(c: Correction): Op | null {
       return compilePosterize(c.params as PosterizeParams);
     case 'temperatureTint':
       return compileTemperatureTint(c.params as TemperatureTintParams);
+    case 'vibrance':
+      return compileVibrance(c.params as VibranceParams);
+    case 'splitToning':
+      return compileSplitToning(c.params as SplitToningParams);
+    case 'gradientMap':
+      return compileGradientMap(c.params as GradientMapParams);
+    case 'channelMixer':
+      return compileChannelMixer(c.params as ChannelMixerParams);
+    case 'selectiveColor':
+      return compileSelectiveColor(c.params as SelectiveColorParams);
     default:
       return null;
   }
@@ -1461,7 +1835,7 @@ export function compileCorrections(list: Correction[]): PtFn {
   let gok = true;
   for (const op of ops) {
     if (op.kind === 'lut') gops.push({ k: 'lut', r: op.r, g: op.g, b: op.b });
-    else if (op.gpu) gops.push({ k: 'fn', id: op.gpu.id, p: op.gpu.p, tbl: op.gpu.tbl });
+    else if (op.gpu) gops.push({ k: 'fn', id: op.gpu.id, p: op.gpu.p, tbl: op.gpu.tbl, lut: op.gpu.lut });
     else gok = false;
   }
   fnOps.gpu = gok ? gops : null;

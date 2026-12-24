@@ -8,14 +8,15 @@
  * (przekształcanie zawartości, wiadro, gradient, korekcje). Udostępnia też listę warstw do kompozycji widoku.
  */
 
+import { canvasToPngBytes } from './PngClient.ts';
 import { PenNode, cloneNodes, penAllPoints } from './PenPath.ts';
 import { ensureSmartBitmap, registerSmartBitmap } from './SmartObjects.ts';
 import { DiskImageRef, ensureDiskImage } from './DiskImages.ts';
-import { Layer, grayToAlpha, finishPassThrough } from './Layer.ts';
+import { Layer, grayToAlpha, finishPassThrough, withFxShown } from './Layer.ts';
 import { Quad, drawPerspectiveMesh, drawPerspectivePreview, isConvexQuad, warpPerspectiveExact, warpPerspectivePreview, PerspectivePreview, WarpResult } from './Perspective.ts';
 import { renderGradientPreview } from './GradientRenderer.ts';
 import { BrushEngine } from './BrushEngine.ts';
-import { offsetAlpha } from './SelectionOffset.ts';
+import { offsetAlpha, borderAlpha, thresholdBlurred } from './SelectionOffset.ts';
 import { settings } from './Settings.ts';
 import { AlphaList, ChannelCombine, ChannelModel, combineIntoGrid, drawCoverage, gridContentBounds, gridFromCoverage, gridContentTiles, restrictSnapshotsToChannels } from './Channels.ts';
 import { SelectionManager, SelectionSnapshot } from './SelectionManager.ts';
@@ -39,6 +40,9 @@ import { MAX_FILTER_MARGIN } from './Filters.ts';
 import type { FxContext } from './Filters.ts';
 import { LayerStyles, cloneStyles, defaultStyles, reviveStyles, stylesCount, stylesEqual } from './Styles.ts';
 import { FillClient } from './FillClient.ts';
+import { TextureFill, textureKey, texturePattern, textureTile, embedTextures, registerTextures, usedUserTextureIds } from './Textures.ts';
+import { AiSelectController, type PromptGroup } from './AiSelect/AiSelectSession.ts';
+import { shapeRing, type ShapeRingParams } from './ShapeRing.ts';
 import { BucketAlpha, WandCrop, bucketAlphaOfFlood, floodSelect } from './WandCore.ts';
 import { DEFAULT_TILE_SIZE, TileGrid, TileSnapshot, trimUnchangedTiles, snapshotBytes } from './TileGrid.ts';
 import {
@@ -57,7 +61,10 @@ import {
   TextCharStyle,
   TextToolSettings,
   WandSampleSource,
+  WandMetric,
+  ShapeKind,
   getCanvasCompositeOperation,
+  brushCompositeOperation,
   Guide,
 } from './types.ts';
 import {
@@ -70,7 +77,7 @@ import { VectorLayerOps } from './VectorLayerOps.ts';
 import { LayerTransformOp, VecBounds, VectorObject, cloneVectorObjects, newVectorId, reviveVectorObjects, transformVectorObject, unionBounds, vectorObjectTightBounds } from './VectorObjects.ts';
 import { compositeObjectsRegion } from './VectorSprites.ts';
 import { ResampleMethod, resampleRGBA } from './Resample.ts';
-import { DocGeom, canvasGeom, mapDocPoint, orthoGeom, remapCorrections, remapStyles, remapVectorObject, scaleGeom } from './DocTransform.ts';
+import { DocGeom, canvasGeom, orthoGeom, remapCorrections, remapStyles, remapVectorObject, scaleGeom } from './DocTransform.ts';
 
 /**
  * Rysuje fragment `solid` przekształcony ramką `st` i przycięty konturem zaznaczenia `path`. Jest wspólna dla podglądu
@@ -122,6 +129,8 @@ export interface TransformContentSession {
   cutDone?: boolean;
   /** Stan warstwy „bez wycięcia” przywracany w stanie początkowym (wklejenie zaraz po wycięciu w tym samym miejscu). */
   identityTiles?: { tx: number; ty: number; imgData: ImageData; hasContent: boolean }[];
+  /** Sesja z wklejenia: pływa do zatwierdzenia, które zapisuje ją (także bez przesunięcia) w historii jako „Wklej”. */
+  bakeOnCommit?: boolean;
   /** Zawartość została już raz przeliczona (perspektywa), więc stan ramki nie jest identycznością względem warstwy. */
   contentChanged?: boolean;
   /** Tryb perspektywy: aktualny czworokąt (lewy-górny, prawy-górny, prawy-dolny, lewy-dolny) i jego stan początkowy. */
@@ -255,6 +264,9 @@ export type HistoryAction =
       vector?: { before: VectorObject[]; after: VectorObject[] };
       /** Warstwa wektorowa: obszar (piksele dokumentu), który po zmianie listy obiektów jest odtwarzany z obiektów zamiast z kafelków. */
       rebuildRect?: { x0: number; y0: number; x1: number; y1: number };
+      /** Klucz łączenia kolejnych zmian w jedną akcję (zmiana ustawień zaznaczonych obiektów) i czas ostatniej zmiany. */
+      mergeKey?: string;
+      mergeAt?: number;
     }
   | {
       type: 'layerProperty';
@@ -292,6 +304,13 @@ export type HistoryAction =
       layerIndex: number;
       before: LayerStyles | null;
       after: LayerStyles | null;
+    }
+  | {
+      /** Zmiana prowadnic obrazu (dodanie, przesunięcie, usunięcie): pełna lista przed i po. */
+      type: 'guides';
+      description: string;
+      before: Guide[];
+      after: Guide[];
     }
   | {
       type: 'selection';
@@ -344,6 +363,19 @@ function grayifyOpaque(d: Uint8ClampedArray): void {
   }
 }
 
+/** Nazwy kształtów do opisów w historii. */
+const SHAPE_NAMES_PL: Record<string, string> = {
+  rect: 'prostokąt',
+  'round-rect': 'zaokrąglony prostokąt',
+  ellipse: 'elipsa',
+  triangle: 'trójkąt',
+  star: 'gwiazda',
+  polygon: 'wielokąt',
+  arrow: 'strzałka',
+  heart: 'serce',
+  diamond: 'romb',
+};
+
 export class GraphicEngine {
   public id: string;
   public title: string;
@@ -374,6 +406,8 @@ export class GraphicEngine {
   public bucketSeedPoint: SKPoint | null = null;
   public bucketInitialLayerIndex: number = -1;
   public bucketColorSource: 'primary' | 'secondary' = 'primary';
+  /** Tekstura wypełnienia wiadra (null = kolor); ustawia ją widok przed każdym wywołaniem `applyPaintBucket` */
+  public bucketTexture: TextureFill | null = null;
   /**
    * Wypełnienie wiadra w trakcie edycji (maska alfa w prostokącie). Warstwa nie jest modyfikowana podczas przeciągania
    * uchwytu ani suwaka: podgląd rysują kafelki ekranu (jak przy gradiencie), a piksele zmieniane są raz, przy zatwierdzeniu.
@@ -392,10 +426,12 @@ export class GraphicEngine {
   private bucketParams: {
     tol: number;
     global: boolean;
+    metric: WandMetric;
     sampleSource: WandSampleSource | undefined;
     aa: boolean;
     blend: SKBlendMode;
     color: SKColor;
+    tex: TextureFill | null;
   } | null = null;
   private bucketJob: { id: number } | null = null;
   private bucketGeomKey: string | null = null;
@@ -403,7 +439,8 @@ export class GraphicEngine {
   private selAlphaPath: unknown = null;
   private selAlphaSeq = 0;
   /** Wywoływane, gdy wynik liczony w tle (różdżka, wiadro) jest gotowy i trzeba odświeżyć widok. */
-  public onAsyncUpdate: (() => void) | null = null;
+  /** Wywoływane, gdy wynik liczony w tle jest gotowy; `selectionOnly` = zmieniło się tylko zaznaczenie (piksele dokumentu bez zmian, nie trzeba składać go od nowa). */
+  public onAsyncUpdate: ((selectionOnly?: boolean) => void) | null = null;
 
   // ---- Gradient (stan interaktywnego narzędzia) ----
   public gradientStartPoint: SKPoint | null = null;
@@ -437,9 +474,30 @@ export class GraphicEngine {
   public clearGuides(): void {
     this.guides = [];
   }
+  /** Kopia prowadnic do porównania w `recordGuides` (stan sprzed gestu). */
+  public snapshotGuides(): Guide[] {
+    return this.guides.map((g) => ({ ...g }));
+  }
+  /**
+   * Zapisuje w historii zmianę prowadnic względem stanu `before` (z `snapshotGuides` na początku gestu); nic nie robi, gdy nic się nie zmieniło.
+   * Opis wynika z różnicy: dodanie, usunięcie, usunięcie wszystkich albo przesunięcie.
+   */
+  public recordGuides(before: Guide[]): boolean {
+    const after = this.snapshotGuides();
+    const same = before.length === after.length && before.every((b, i) => after[i].id === b.id && after[i].pos === b.pos && after[i].axis === b.axis);
+    if (same) return false;
+    let description = 'Przesunięcie prowadnicy';
+    if (after.length > before.length) description = 'Dodanie prowadnicy';
+    else if (after.length < before.length) description = after.length === 0 && before.length > 1 ? 'Usunięcie wszystkich prowadnic' : 'Usunięcie prowadnicy';
+    this.undoStack.push({ type: 'guides', description, before, after });
+    this.finishHistoryPush();
+    return true;
+  }
   /** Wewnętrzny schowek aplikacji: skopiowane piksele; `clipboardMaskCanvas` niesie maskę zaznaczenia (całkowicie białą, gdy kopiowano warstwę w całości). */
   public clipboardCanvas: HTMLCanvasElement | null = null;
   public clipboardMaskCanvas: HTMLCanvasElement | null = null;
+  /** To, co trafiło do schowka systemowego (fragment przycięty do prostokąta opisanego); do rozpoznania własnej zawartości schowka. */
+  private clipboardExportCanvas: HTMLCanvasElement | null = null;
 
   private undoStack: HistoryAction[] = [];
   private redoStack: HistoryAction[] = [];
@@ -458,7 +516,7 @@ export class GraphicEngine {
   private vectorPreviewCtx: CanvasRenderingContext2D | null = null;
 
   constructor(
-    title: string = 'obraz1.fig',
+    title: string = 'obraz1.ryc',
     width: number = 800,
     height: number = 600,
     tileSize: number = DEFAULT_TILE_SIZE
@@ -472,6 +530,7 @@ export class GraphicEngine {
     this.brushEngine.ensureBufferSize(this.width, this.height);
     this.selectionManager = new SelectionManager(this.width, this.height);
     this.installChannelGuards();
+    this.installFxGuards();
 
     this.initDefaultLayers();
 
@@ -805,6 +864,20 @@ export class GraphicEngine {
     this.finishHistoryPush();
   }
 
+  /**
+   * Łączy zmianę listy obiektów z poprzednią akcją historii o tym samym kluczu (np. kolejne kroki wyboru koloru dla
+   * zaznaczonych obiektów), jeśli była dodana przed chwilą i niczego nie cofnięto. Zwraca false, gdy trzeba dodać nową akcję.
+   */
+  public mergeVectorHistory(key: string, layerIndex: number, after: any[], rect: { x0: number; y0: number; x1: number; y1: number } | null): boolean {
+    const top = this.undoStack[this.undoStack.length - 1] as any;
+    if (!top || top.type !== 'tiles' || top.mergeKey !== key || top.layerIndex !== layerIndex || !top.vector || this.redoStack.length > 0) return false;
+    if (Date.now() - (top.mergeAt ?? 0) > 2500) return false;
+    top.vector.after = after;
+    if (rect) top.rebuildRect = top.rebuildRect ? { x0: Math.min(top.rebuildRect.x0, rect.x0), y0: Math.min(top.rebuildRect.y0, rect.y0), x1: Math.max(top.rebuildRect.x1, rect.x1), y1: Math.max(top.rebuildRect.y1, rect.y1) } : rect;
+    top.mergeAt = Date.now();
+    return true;
+  }
+
   /** Dodaje do historii zmianę właściwości warstwy (krycie, tryb mieszania, widoczność, maska). */
   public pushPropertyAction(
     layerIndex: number,
@@ -904,6 +977,8 @@ export class GraphicEngine {
 
   /** Cofa ostatnią akcję historii; zwraca false, gdy nie ma czego cofać. Przed cofnięciem zatwierdza otwarte sesje (wektorową, korekcji, wiadra, gradientu). */
   public undo(): boolean {
+    // Zaznaczenie AI: Ctrl+Z w trakcie sesji cofa ostatni prompt, nie całą sesję
+    if (this._ai?.sessionActive) return this._ai.undoPrompt();
     if (this.vectorHook?.active()) this.vectorHook.commit();
     this.vec.settle();
     if (this.correctionSession) {
@@ -964,6 +1039,9 @@ export class GraphicEngine {
     } else if (action.type === 'corrections') {
       this.applyCorrectionChanges(action.changes, 'before');
       this.redoStack.push(action);
+    } else if (action.type === 'guides') {
+      this.guides = action.before.map((g) => ({ ...g }));
+      this.redoStack.push(action);
     } else if (action.type === 'styles') {
       this.applyStylesChange(action.layerIndex, action.before);
       this.redoStack.push(action);
@@ -1004,6 +1082,7 @@ export class GraphicEngine {
 
   /** Ponawia cofniętą akcję; zwraca false, gdy nie ma czego ponowić albo otwarty jest element wektorowy. Przed ponowieniem zatwierdza pozostałe otwarte sesje. */
   public redo(): boolean {
+    if (this._ai?.sessionActive) return false;
     // Otwarty element (linia, krzywa, kształt, tekst) nie może skasować stosu ponawiania
     if (this.vectorHook?.active()) return false;
     this.vec.settle();
@@ -1065,6 +1144,9 @@ export class GraphicEngine {
     } else if (action.type === 'corrections') {
       this.applyCorrectionChanges(action.changes, 'after');
       this.undoStack.push(action);
+    } else if (action.type === 'guides') {
+      this.guides = action.after.map((g) => ({ ...g }));
+      this.undoStack.push(action);
     } else if (action.type === 'styles') {
       this.applyStylesChange(action.layerIndex, action.after);
       this.undoStack.push(action);
@@ -1122,6 +1204,8 @@ export class GraphicEngine {
 
   /** Kopiuje zaznaczony fragment (lub całą warstwę) do schowka wewnętrznego i systemowego; zwraca false, gdy nie ma czego kopiować. */
   public copy(): boolean {
+    // trwająca manipulacja zawartością: najpierw zatwierdzamy ją, żeby skopiować przekształcony fragment, nie pustą warstwę
+    if (this.transformContentSession) this.commitTransformContent();
     const layer = this.getActiveLayer();
     if (!layer || !layer.visible) return false;
 
@@ -1158,6 +1242,7 @@ export class GraphicEngine {
    * przy aktywnym zaznaczeniu tylko jego zawartość, z miękką krawędzią.
    */
   public copyMerged(): boolean {
+    if (this.transformContentSession) this.commitTransformContent();
     const flat = this.getCompositeFlatCanvas();
     const clip = document.createElement('canvas');
     clip.width = this.width;
@@ -1192,9 +1277,19 @@ export class GraphicEngine {
     this.clipboardCanvas = clip;
     this.clipboardMaskCanvas = maskClip;
 
-    // Kopia (PNG) do schowka systemowego przeglądarki
+    // Kopia (PNG) do schowka systemowego: tylko prostokąt opisany na skopiowanym fragmencie (a nie całe płótno), żeby
+    // wklejenie do innego dokumentu dawało ramkę wielkości fragmentu
+    let exp = clip;
+    const ab = this.alphaBounds(clip);
+    if (ab && (ab.w < clip.width || ab.h < clip.height)) {
+      exp = document.createElement('canvas');
+      exp.width = ab.w;
+      exp.height = ab.h;
+      exp.getContext('2d')!.drawImage(clip, ab.x, ab.y, ab.w, ab.h, 0, 0, ab.w, ab.h);
+    }
+    this.clipboardExportCanvas = exp;
     try {
-      clip.toBlob((blob) => {
+      exp.toBlob((blob) => {
         this.ownClipboardBlob = blob;
         if (blob && navigator.clipboard && navigator.clipboard.write) {
           const item = new ClipboardItem({ 'image/png': blob });
@@ -1228,6 +1323,7 @@ export class GraphicEngine {
 
   /** Wycina zaznaczony fragment (lub całą warstwę) do schowka i zapisuje akcję w historii; zapamiętuje wycięcie dla wklejenia w to samo miejsce. */
   public cut(): boolean {
+    if (this.transformContentSession) this.commitTransformContent();
     const layer = this.getActiveLayer();
     if (!layer || layer.locked || layer.vectorTarget) return false;
 
@@ -1280,7 +1376,7 @@ export class GraphicEngine {
   /** Czy blob ze schowka systemowego to dokładnie ten obraz, który skopiowała aplikacja (wtedy wklejamy bufor wewnętrzny). */
   public async isOwnClipboardBlob(blob: Blob): Promise<boolean> {
     const own = this.ownClipboardBlob;
-    const clip = this.clipboardCanvas;
+    const clip = this.clipboardExportCanvas ?? this.clipboardCanvas;
     if (!own || !clip) return false;
     if (own.size === blob.size) {
       const [a, b] = await Promise.all([own.arrayBuffer(), blob.arrayBuffer()]);
@@ -1313,7 +1409,7 @@ export class GraphicEngine {
 
   /**
    * Wkleja `pastedCanvas` jako pływający fragment (sesja przekształcania zawartości), nie zmieniając pikseli warstwy.
-   * Zaznaczenie przyjmuje prostokąt opisany na fragmencie; `customMaskCanvas`, jeśli podana, wyznacza ten obszar zamiast kanału alfa obrazu.
+   * Zaznaczenie przyjmuje kształt maski `customMaskCanvas` (skopiowanego zaznaczenia), a bez niej prostokąt opisany na kanale alfa obrazu.
    */
   public pasteCanvas(pastedCanvas: HTMLCanvasElement, customMaskCanvas?: HTMLCanvasElement | null): boolean {
     const layer = this.getActiveLayer();
@@ -1333,6 +1429,20 @@ export class GraphicEngine {
       this.selectionManager.selectRect(area.x, area.y, area.w, area.h);
     } else {
       this.selectionManager.selectRect(0, 0, pastedCanvas.width, pastedCanvas.height);
+    }
+
+    // Skopiowano fragment o dowolnym kształcie (lasso, różdżka, elipsa): zaznaczenie po wklejeniu ma ten kształt, a nie jego prostokąt
+    // opisany. Prostokąt zostaje tylko wtedy, gdy maska wypełnia go w całości (np. cała warstwa), bo jest wtedy dokładną geometrią.
+    if (customMaskCanvas && area) {
+      const md = customMaskCanvas.getContext('2d')!.getImageData(area.x, area.y, area.w, area.h).data;
+      let full = true;
+      for (let i = 3; i < md.length; i += 4) {
+        if (md[i] < 250) {
+          full = false;
+          break;
+        }
+      }
+      if (!full) this.selectionManager.replaceMaskRaster((c) => c.drawImage(customMaskCanvas, 0, 0));
     }
 
     const bounds = this.selectionManager.getSelectionBounds();
@@ -1392,8 +1502,11 @@ export class GraphicEngine {
       interpolation: settings.get().defaultInterpolation,
       srcMask: pasteSrcMask,
       softContent: true,
+      bakeOnCommit: true,
     };
 
+    // Wklejony fragment zostaje pływający aż do zatwierdzenia (Enter, zmiana narzędzia, inna operacja): wtedy trafia do historii jako „Wklej”.
+    // Zapisanie go od razu w warstwie sprawiłoby, że późniejsze złapanie i przeniesienie wycinałoby też piksele spod wklejenia.
     this.markAllLayersDirty();
     return true;
   }
@@ -1450,6 +1563,8 @@ export class GraphicEngine {
       interpolation: settings.get().defaultInterpolation,
       srcMask,
       softContent: true,
+      // Zawsze zapisywany przy zatwierdzeniu, także bez przesunięcia (historia: „Wklej”)
+      bakeOnCommit: true,
     };
     this.markAllLayersDirty();
     return true;
@@ -1660,6 +1775,26 @@ export class GraphicEngine {
     this.markPixelsChanged();
   }
 
+  /**
+   * Operacje tworzące wynik (eksport, kopiowanie, spłaszczanie, scalanie, wypiekanie efektów, próbkowanie obrazu pędzlem)
+   * zawsze uwzględniają efekty warstw, także gdy podgląd „Pokazuj efekty” jest wyłączony.
+   */
+  private installFxGuards(): void {
+    const names = ['getCompositeFlatCanvas', 'drawCroppedComposite', 'flattenImage', 'mergeLayerDown', 'mergeGroup', 'applyActiveLayerCorrections', 'applyEffects'];
+    const self = this as unknown as Record<string, unknown>;
+    for (const n of names) {
+      const f = self[n];
+      if (typeof f !== 'function') continue;
+      self[n] = (...a: unknown[]) => withFxShown(() => (f as (...x: unknown[]) => unknown).apply(this, a));
+    }
+  }
+
+  /** Po przełączeniu „Pokazuj efekty”: unieważnia kompozyt, żeby widok narysował się od nowa z efektami albo bez nich. */
+  public refreshEffectsView(): void {
+    for (const l of this.layers) l.touchCorrections();
+    this.markPixelsChanged();
+  }
+
   /** Operacje zmieniające strukturę warstw (i działające na aktywnej warstwie) najpierw kończą edycję kanału. */
   private installChannelGuards(): void {
     const names = [
@@ -1751,6 +1886,22 @@ export class GraphicEngine {
       const l = rl.layers[i];
       if (!l.hasActiveFilters) continue;
       if (l.isAdjustment ? l.adjustmentActive : i === act || (!!rl.iso && rl.iso.group === l)) m += l.filterMargin;
+    }
+    return Math.min(MAX_FILTER_MARGIN, m);
+  }
+
+  /**
+   * Zasięg filtrów nieaktywnych warstw wektorowych, które w trybie wektorowym są filtrowane na buforze okna
+   * (a nie kafelkami dokumentu), więc okno musi zostać o niego powiększone, by nie było szwów na styku zadań.
+   */
+  public get renderVectorFilterMargin(): number {
+    if (this.maskView || this.channelEdit) return 0;
+    const rl = this.getRenderList();
+    const act = this.renderActiveIndex;
+    let m = 0;
+    for (let i = 0; i < rl.layers.length; i++) {
+      const l = rl.layers[i];
+      if (i !== act && l.isVector && l.hasActiveFilters) m += l.filterMargin;
     }
     return Math.min(MAX_FILTER_MARGIN, m);
   }
@@ -2839,8 +2990,9 @@ export class GraphicEngine {
   // ---- Przekształcenia całego obrazu (menu „Obraz”) ----
 
   /** Największy dopuszczalny wymiar obrazu po zmianie rozmiaru lub płótna (px) i największa liczba pikseli. */
-  public static readonly MAX_DOC_SIDE = 16000;
-  public static readonly MAX_DOC_PIXELS = 120_000_000;
+  public static readonly MAX_DOC_SIDE = 16384;
+  /** 16384 × 16384 = limit powierzchni płótna w Chromium (WebView2): większego bufora przeglądarka nie utworzy. */
+  public static readonly MAX_DOC_PIXELS = 16384 * 16384;
 
   /** Błąd, gdy wymiary wykraczają poza limity (null = dobre). */
   public static checkDocSize(w: number, h: number): string | null {
@@ -4460,18 +4612,156 @@ export class GraphicEngine {
     return { ok: true };
   }
 
+  /**
+   * Wspólny szkielet operacji na masce zaznaczenia (Wygładź, Obramowanie): wycina maskę z marginesem `pad`,
+   * przekształca płaszczyznę alfa funkcją `fn`, opcjonalnie wtapia krawędź i zapisuje jako jedną akcję cofania.
+   */
+  private transformSelectionMask(
+    pad: number,
+    fn: (plane: Uint8Array, w: number, h: number, tmp: HTMLCanvasElement) => Uint8ClampedArray,
+    featherPx: number,
+    label: string,
+  ): { ok: boolean; reason?: string } {
+    const sm = this.selectionManager;
+    if (!sm.hasActiveSelection) return { ok: false, reason: 'Brak zaznaczenia' };
+    if (this.transformContentSession) this.commitTransformContent();
+    const b = sm.getSelectionBounds();
+    if (!b) return { ok: false, reason: 'Brak zaznaczenia' };
+    const fpad = featherPx > 0 ? Math.ceil(featherPx * 3) + 2 : 0;
+    const p = Math.ceil(pad) + 2 + fpad;
+    const rx0 = b.left - p;
+    const ry0 = b.top - p;
+    const w = b.right + p - rx0;
+    const h = b.bottom + p - ry0;
+    if (w * h > 60_000_000) return { ok: false, reason: 'Zaznaczenie jest za duże na tę operację' };
+    const before = sm.getMaskSnapshot();
+    const tmp = document.createElement('canvas');
+    tmp.width = w;
+    tmp.height = h;
+    const tctx = tmp.getContext('2d', { willReadFrequently: true })!;
+    tctx.drawImage(sm.maskCanvas, -rx0, -ry0);
+    const img = tctx.getImageData(0, 0, w, h);
+    const plane = new Uint8Array(w * h);
+    for (let i = 0; i < plane.length; i++) plane[i] = img.data[i * 4 + 3];
+    const res = fn(plane, w, h, tmp);
+    const out = new ImageData(w, h);
+    for (let i = 0; i < res.length; i++) {
+      const o = i * 4;
+      out.data[o] = out.data[o + 1] = out.data[o + 2] = 255;
+      out.data[o + 3] = res[i];
+    }
+    tctx.putImageData(out, 0, 0);
+    let result: HTMLCanvasElement = tmp;
+    if (featherPx > 0) {
+      const bl = document.createElement('canvas');
+      bl.width = w;
+      bl.height = h;
+      const bctx = bl.getContext('2d')!;
+      bctx.filter = `blur(${Math.max(1, featherPx)}px)`;
+      bctx.drawImage(tmp, 0, 0);
+      result = bl;
+    }
+    const vx0 = Math.max(0, rx0);
+    const vy0 = Math.max(0, ry0);
+    const vx1 = Math.min(this.width, rx0 + w);
+    const vy1 = Math.min(this.height, ry0 + h);
+    let any = false;
+    if (vx1 > vx0 && vy1 > vy0) {
+      const d = result.getContext('2d', { willReadFrequently: true })!.getImageData(vx0 - rx0, vy0 - ry0, vx1 - vx0, vy1 - vy0).data;
+      for (let i = 3; i < d.length; i += 4) {
+        if (d[i] > 0) {
+          any = true;
+          break;
+        }
+      }
+    }
+    if (!any) sm.clear();
+    else sm.replaceMaskRaster((ctx) => ctx.drawImage(result, rx0, ry0));
+    this.pushSelectionAction(before, sm.getMaskSnapshot(), label);
+    this.markAllLayersDirty();
+    return { ok: true };
+  }
+
+  /** Zaznacz > Wygładź: zaokrągla narożniki i usuwa ząbki oraz drobne wysepki/dziury o skali `radiusPx`. */
+  public smoothSelection(radiusPx: number): { ok: boolean; reason?: string } {
+    if (!this.selectionManager.hasActiveSelection) return { ok: false, reason: 'Brak zaznaczenia' };
+    if (!(radiusPx > 0)) return { ok: false, reason: 'Podaj promień większy od zera' };
+    return this.transformSelectionMask(
+      Math.ceil(radiusPx * 3),
+      (plane, w, h, tmp) => {
+        // rozmycie gaussowskie na kanale alfa (sigma = promień), potem próg w połowie krycia
+        const bl = document.createElement('canvas');
+        bl.width = w;
+        bl.height = h;
+        const bctx = bl.getContext('2d', { willReadFrequently: true })!;
+        bctx.filter = `blur(${radiusPx}px)`;
+        bctx.drawImage(tmp, 0, 0);
+        const d = bctx.getImageData(0, 0, w, h).data;
+        const a = new Uint8Array(w * h);
+        for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3];
+        return thresholdBlurred(a, radiusPx);
+      },
+      0,
+      'Wygładzenie zaznaczenia',
+    );
+  }
+
+  /** Zaznacz > Obramowanie: zaznacza pas o szerokości `widthPx` na krawędzi zaznaczenia (po połowie z każdej strony). */
+  public borderSelection(widthPx: number, featherPx = 0): { ok: boolean; reason?: string } {
+    if (!this.selectionManager.hasActiveSelection) return { ok: false, reason: 'Brak zaznaczenia' };
+    if (!(widthPx > 0)) return { ok: false, reason: 'Podaj szerokość większą od zera' };
+    return this.transformSelectionMask(Math.ceil(widthPx / 2) + 1, (plane, w, h) => borderAlpha(plane, w, h, widthPx), featherPx, 'Obramowanie zaznaczenia');
+  }
+
   public applySelectionShape(
     shapeType: 'rect' | 'ellipse' | 'lasso',
     points: SKPoint[],
     settings: SelectionSettings,
     isShiftPressed: boolean = false,
-    hasMoved: boolean = true
+    hasMoved: boolean = true,
+    label?: string
   ): void {
     const before = this.selectionManager.getMaskSnapshot();
     this.selectionManager.applyGeometricSelection(shapeType, points, settings, isShiftPressed, hasMoved);
     const after = this.selectionManager.getMaskSnapshot();
-    this.pushSelectionAction(before, after, `Zaznaczenie (${shapeType})`);
+    this.pushSelectionAction(before, after, label ?? `Zaznaczenie (${shapeType})`);
     this.markAllLayersDirty();
+  }
+
+  /**
+   * Zaznaczenie kształtem (narzędzie „Zaznaczenie kształtem”): prostokąt i elipsa idą dotychczasową drogą (dokładna geometria),
+   * pozostałe kształty (zaokrąglony prostokąt, trójkąt, gwiazda, wielokąt, strzałka, serce, romb) są wpisywane w ramkę
+   * przeciągnięcia (z tymi samymi ograniczeniami rozmiaru i Shiftem co prostokąt) i zaznaczane jako wielokąt.
+   */
+  public applySelectionKind(
+    kind: ShapeKind,
+    shape: ShapeRingParams,
+    points: SKPoint[],
+    settings: SelectionSettings,
+    isShiftPressed: boolean,
+    hasMoved: boolean
+  ): void {
+    if (kind === 'rect' || kind === 'ellipse') {
+      this.applySelectionShape(kind, points, settings, isShiftPressed, hasMoved);
+      return;
+    }
+    const p0 = points[0];
+    const p1 = points[1] || points[0];
+    const r = this.selectionManager.calculateConstrainedRect(p0, p1, settings, isShiftPressed, hasMoved);
+    const label = `Zaznaczenie (${SHAPE_NAMES_PL[kind] ?? kind})`;
+    if (!(r.width > 0 && r.height > 0)) {
+      this.applySelectionShape('lasso', [], settings, false, false, label);
+      return;
+    }
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const ring = shapeRing(kind, r.width, r.height, shape).map(([x, y]) => ({ x: cx + x, y: cy + y }));
+    this.applySelectionShape('lasso', ring, settings, false, true, label);
+  }
+
+  /** Obraz (cały albo bieżąca warstwa) do lasso magnetycznego: ta sama próbka co dla różdżki. */
+  public getLassoSampleCanvas(sampleSource?: WandSampleSource): HTMLCanvasElement {
+    return this.getMagicWandSampleCanvas(sampleSource);
   }
 
   private fillSampling = false;
@@ -4505,6 +4795,49 @@ export class GraphicEngine {
 
   private getFillClient(): FillClient {
     return this.fillClient ?? (this.fillClient = new FillClient());
+  }
+
+  // ---- Zaznaczenie AI (cienka warstwa; logika w core/AiSelect/AiSelectSession.ts) ----
+
+  private _ai: AiSelectController | null = null;
+  /** Kontroler narzędzia „Zaznaczenie AI” tego dokumentu (tworzony przy pierwszym użyciu). */
+  public get ai(): AiSelectController {
+    return this._ai ?? (this._ai = new AiSelectController(this));
+  }
+  /** Czy kontroler już istnieje (bez tworzenia go). */
+  public get aiIfExists(): AiSelectController | null {
+    return this._ai;
+  }
+
+  /** Klucz unieważniania embeddingu: ten sam co dla próbki różdżki (sygnatura podkładu + licznik zmian kafelków). */
+  public getAiSampleKey(sampleSource?: WandSampleSource): string {
+    return this.wandSampleKey(sampleSource);
+  }
+
+  /** Złożony obraz (albo aktywna warstwa) jako płótno wraz z kluczem; ta sama droga co próbka różdżki, bez kopiowania logiki. */
+  public getAiSampleImage(sampleSource?: WandSampleSource): { key: string; canvas: HTMLCanvasElement } {
+    const canvas = this.getMagicWandSampleCanvas(sampleSource);
+    return { key: this.wandSampleKey(sampleSource), canvas };
+  }
+
+  /** Zwalnia zasoby narzędzia AI (embedding); sesja zostaje zatwierdzona. */
+  public releaseAiSample(): void {
+    this._ai?.deactivate();
+  }
+  public aiBegin(sampleSource: WandSampleSource): void {
+    this.ai.activate(sampleSource);
+  }
+  public aiAddPrompt(group: PromptGroup, opts: Parameters<AiSelectController['addPrompt']>[1]): void {
+    this.ai.addPrompt(group, opts);
+  }
+  public aiUndoPrompt(): boolean {
+    return this._ai?.undoPrompt() ?? false;
+  }
+  public aiCommit(): void {
+    this._ai?.commit();
+  }
+  public aiCancel(): void {
+    this._ai?.cancel();
   }
 
   private wandSampleKey(sampleSource?: WandSampleSource): string {
@@ -4619,7 +4952,8 @@ export class GraphicEngine {
     const waiters = this.wandWaiters;
     this.wandWaiters = [];
     for (const w of waiters) w();
-    this.onAsyncUpdate?.();
+    // odświeżenie istniejącego zaznaczenia (uchwyt, tolerancja) nie zmienia pikseli: widok nie składa dokumentu od nowa
+    this.onAsyncUpdate?.(!p.before);
   }
 
   private finishWandSync(p: NonNullable<GraphicEngine['wandPending']>): void {
@@ -4639,7 +4973,7 @@ export class GraphicEngine {
     const seed = sm.wandSeedPoint;
     if (!seed) return;
     const sample = this.ensureWorkerSample(settings.sampleSource);
-    const sig = `${sample.key}|${settings.wandMode}|${settings.feather}|${settings.mode}`;
+    const sig = `${sample.key}|${settings.wandMode}|${settings.wandMetric ?? 'rgb'}|${settings.feather}|${settings.mode}`;
     const client = this.getFillClient();
     const id = client.nextId();
     const isNew = before !== null;
@@ -4654,6 +4988,7 @@ export class GraphicEngine {
         sy: Math.max(0, Math.min(this.height - 1, Math.floor(seed.y))),
         tol: settings.tolerance,
         global: settings.wandMode === 'global',
+        metric: settings.wandMetric ?? 'rgb',
         reuseId,
       })
       .then((r) => this.onWandResult(r));
@@ -4743,10 +5078,12 @@ export class GraphicEngine {
     this.bucketParams = {
       tol: selectionSettings.tolerance ?? 15,
       global: (selectionSettings.wandMode || 'contiguous') === 'global',
+      metric: selectionSettings.wandMetric ?? 'rgb',
       sampleSource: selectionSettings.sampleSource,
       aa: !!brushSettings.antiAliasing,
       blend: brushSettings.blendMode || 'SrcOver',
       color: { ...brushSettings.color },
+      tex: this.bucketTexture && textureTile(this.bucketTexture) ? { ...this.bucketTexture } : null,
     };
     this.submitBucket();
     this.onAsyncUpdate?.();
@@ -4767,7 +5104,7 @@ export class GraphicEngine {
     const { sx, sy } = this.bucketSeedPixel();
     const sample = this.ensureWorkerSample(prm.sampleSource);
     const selKey = this.selectionManager.hasActiveSelection ? this.ensureWorkerSelection() : null;
-    const geomKey = `${sx},${sy}|${prm.tol}|${prm.global}|${prm.aa}|${sample.key}|${selKey}`;
+    const geomKey = `${sx},${sy}|${prm.tol}|${prm.global}|${prm.metric}|${prm.aa}|${sample.key}|${selKey}`;
     // Zmiana samego koloru lub trybu mieszania nie zmienia obszaru, więc wystarczy odświeżyć podgląd
     if (geomKey === this.bucketGeomKey) {
       this.bucketJob = null;
@@ -4778,7 +5115,7 @@ export class GraphicEngine {
     this.bucketJob = { id };
     this.bucketGeomKey = geomKey;
     client
-      .bucket({ id, key: sample.key, selKey, sx, sy, tol: prm.tol, global: prm.global, aa: prm.aa })
+      .bucket({ id, key: sample.key, selKey, sx, sy, tol: prm.tol, global: prm.global, aa: prm.aa, metric: prm.metric })
       .then((r) => {
         if (!this.bucketJob || this.bucketJob.id !== r.id) return; // Wynik wyprzedzony nowszym zadaniem
         if (r.status === 'ok' && r.kind === 'bucket') {
@@ -4806,8 +5143,8 @@ export class GraphicEngine {
     const { sx, sy } = this.bucketSeedPixel();
     const sample = this.getSampleWithData(prm.sampleSource, true);
     const allow = this.selectionManager.hasActiveSelection ? this.selectionAlphaPlane() : null;
-    const flood = floodSelect(sample.data.data, this.width, this.height, sx, sy, prm.tol, prm.global, allow);
-    this.setBucketResult(bucketAlphaOfFlood(flood, sample.data.data, this.width, sx, sy, prm.tol, prm.aa));
+    const flood = floodSelect(sample.data.data, this.width, this.height, sx, sy, prm.tol, prm.global, allow, prm.metric);
+    this.setBucketResult(bucketAlphaOfFlood(flood, sample.data.data, this.width, sx, sy, prm.tol, prm.aa, prm.metric));
   }
 
   /** Zwraca gotowe wypełnienie wiadra do narysowania przez renderer kafelków (kolor i tryb mieszania pochodzą z bieżących parametrów). */
@@ -4823,8 +5160,9 @@ export class GraphicEngine {
     const pv = this.bucketPreview;
     const prm = this.bucketParams;
     if (!pv || !prm || !this.bucketSeedPoint) return null;
-    const c = prm.color;
-    const tintKey = `${c.r},${c.g},${c.b},${c.a}`;
+    const tex = prm.tex;
+    const c = tex ? { r: 255, g: 255, b: 255, a: 255 } : prm.color;
+    const tintKey = tex ? `tex|${textureKey(tex)}` : `${c.r},${c.g},${c.b},${c.a}`;
     if (!pv.tinted || pv.tintKey !== tintKey) {
       const canvas = pv.tinted ?? document.createElement('canvas');
       if (canvas.width !== pv.w || canvas.height !== pv.h) {
@@ -4846,6 +5184,16 @@ export class GraphicEngine {
         if (a !== 0) px[i] = lut[a];
       }
       ctx.putImageData(img, 0, 0);
+      if (tex) {
+        // wzór przez maskę wypełnienia: kotwica wzoru w początku dokumentu, więc sąsiednie wypełnienia łączą się bez szwu
+        const pat = texturePattern(ctx, tex, -pv.x, -pv.y);
+        if (pat) {
+          ctx.globalCompositeOperation = 'source-in';
+          ctx.fillStyle = pat;
+          ctx.fillRect(0, 0, pv.w, pv.h);
+          ctx.globalCompositeOperation = 'source-over';
+        }
+      }
       pv.tinted = canvas;
       pv.tintKey = tintKey;
     }
@@ -5303,6 +5651,15 @@ export class GraphicEngine {
     return true;
   }
 
+  /** Zmienia próbkowanie trwającej manipulacji zawartością: podgląd na płótnie przelicza się od razu. */
+  public setTransformInterpolation(mode: InterpolationMode): void {
+    const sess = this.transformContentSession;
+    if (!sess || sess.interpolation === mode) return;
+    sess.interpolation = mode;
+    this.selectionManager.updateTransformSelection({});
+    this.markAllLayersDirty();
+  }
+
   // ---- Tryb perspektywy (narzędzie manipulacji zawartością) ----
 
   public get perspectiveActive(): boolean {
@@ -5521,7 +5878,7 @@ export class GraphicEngine {
     const layer = this.layers[sess.sourceLayerIndex];
 
     // Stan początkowy: nic się nie zmieniło, więc nie ma czego zatwierdzać (warstwa jest nietknięta)
-    if (this.contentTransformIsIdentity()) {
+    if (this.contentTransformIsIdentity() && !sess.bakeOnCommit) {
       if (layer && sess.identityTiles) {
         // wklejenie w miejsce wycięcia: warstwa wróciła do oryginału, co trzeba zapisać w historii (po „Wytnij”)
         const selectionAfter = this.selectionManager.getMaskSnapshot();
@@ -5662,7 +6019,7 @@ export class GraphicEngine {
 
       this.pushTileAction({
         type: 'transformContent',
-        description: 'Przekształcenie zawartości',
+        description: sess.bakeOnCommit ? 'Wklej' : 'Przekształcenie zawartości',
         layerIndex: sess.sourceLayerIndex,
         other: otherHist,
         tilesBefore: sess.initialTilesSnapshot,
@@ -5893,7 +6250,7 @@ export class GraphicEngine {
       }
       sctx.save();
       sctx.globalAlpha = brushAlpha;
-      sctx.globalCompositeOperation = getCanvasCompositeOperation(brushBlend);
+      sctx.globalCompositeOperation = brushCompositeOperation(brushBlend, !this.brushEngine.isEraser && !!(bSettings as BrushSettings).lockAlpha);
       sctx.drawImage(stroke, sx, sy, ww, wh, 0, 0, ww, wh);
       sctx.restore();
       if (layer.grayView) {
@@ -6102,7 +6459,7 @@ export class GraphicEngine {
             if (!this.selectionManager.hasActiveSelection) {
               sctx.save();
               sctx.globalAlpha = brushAlpha;
-              sctx.globalCompositeOperation = getCanvasCompositeOperation(brushBlend);
+              sctx.globalCompositeOperation = brushCompositeOperation(brushBlend, !this.brushEngine.isEraser && !!(bSettings as BrushSettings).lockAlpha);
               sctx.drawImage(
                 this.brushEngine.strokeCanvas,
                 clipLeft, clipTop, clipW, clipH,
@@ -6129,7 +6486,7 @@ export class GraphicEngine {
 
               sctx.save();
               sctx.globalAlpha = brushAlpha;
-              sctx.globalCompositeOperation = getCanvasCompositeOperation(brushBlend);
+              sctx.globalCompositeOperation = brushCompositeOperation(brushBlend, !this.brushEngine.isEraser && !!(bSettings as BrushSettings).lockAlpha);
               sctx.drawImage(brushScratch, 0, 0, clipW, clipH, 0, 0, clipW, clipH);
               sctx.restore();
             }
@@ -6229,7 +6586,7 @@ export class GraphicEngine {
         if (!this.selectionManager.hasActiveSelection) {
           afCtx.save();
           afCtx.globalAlpha = brushAlpha;
-          afCtx.globalCompositeOperation = getCanvasCompositeOperation(brushBlend);
+          afCtx.globalCompositeOperation = brushCompositeOperation(brushBlend, !this.brushEngine.isEraser && !!(bSettings as BrushSettings).lockAlpha);
           afCtx.drawImage(this.brushEngine.strokeCanvas, 0, 0);
           afCtx.restore();
         } else {
@@ -6244,7 +6601,7 @@ export class GraphicEngine {
 
           afCtx.save();
           afCtx.globalAlpha = brushAlpha;
-          afCtx.globalCompositeOperation = getCanvasCompositeOperation(brushBlend);
+          afCtx.globalCompositeOperation = brushCompositeOperation(brushBlend, !this.brushEngine.isEraser && !!(bSettings as BrushSettings).lockAlpha);
           afCtx.drawImage(brushScratch, 0, 0);
           afCtx.restore();
         }
@@ -6423,10 +6780,10 @@ export class GraphicEngine {
   }
 
   /** Zatwierdza ścieżkę (krzywą Beziera lub odręczną) tak jak `commitVectorLine`: jako obiekt wektorowy albo w pikselach aktywnej warstwy. */
-  public commitVectorPath(nodes: PenNode[], closed: boolean, settings: LineAndCurveSettings, freehand = false): void {
+  public commitVectorPath(nodes: PenNode[], closed: boolean, settings: LineAndCurveSettings, freehand = false, holes?: PenNode[][]): void {
     if (nodes.length < 2) return;
     if (this.vec.editing || this.vec.targetLayer()) {
-      this.vec.commitObject({ id: newVectorId(), name: null, visible: true, kind: 'path', nodes: cloneNodes(nodes), closed, settings, freehand });
+      this.vec.commitObject({ id: newVectorId(), name: null, visible: true, kind: 'path', nodes: cloneNodes(nodes), closed, settings, freehand, holes: closed && holes?.length ? holes.map(cloneNodes) : undefined });
       return;
     }
     const layer = this.getActiveLayer();
@@ -6506,7 +6863,7 @@ export class GraphicEngine {
 
   /** Buduje z bitmapy dokument obiektu inteligentnego (jedna warstwa z jej zawartością) i zwraca go jako `fig` wraz ze spłaszczonym wynikiem `png`. */
   public static makeSmartPayload(source: HTMLCanvasElement): { fig: string; png: string } {
-    const child = new GraphicEngine('Obiekt inteligentny.fig', source.width, source.height);
+    const child = new GraphicEngine('Obiekt inteligentny.ryc', source.width, source.height);
     child.initTransparentDocument();
     const layer = child.layers[0];
     for (let ty = 0; ty < layer.tileGrid.rows; ty++) {
@@ -6518,7 +6875,7 @@ export class GraphicEngine {
       }
     }
     layer.updateThumbnail();
-    const fig = child.saveToFigFile();
+    const fig = child.saveToFigFile(false);
     const copy = document.createElement('canvas');
     copy.width = source.width;
     copy.height = source.height;
@@ -7035,14 +7392,96 @@ export class GraphicEngine {
     return canvas;
   }
 
-  public saveToFigFile(): string {
+  /**
+   * Podgląd dokumentu do zapisu w pliku .ryc (PNG data URL, dłuższy bok ≤ `PREVIEW_MAX`). Zmniejszany w kilku krokach (co najwyżej
+   * dwukrotnie naraz), żeby miniatura nie miała poszarpanych krawędzi. Zwraca undefined, gdy nie da się go narysować.
+   */
+  public makePreviewDataUrl(): string | undefined {
+    try {
+      let cur: HTMLCanvasElement = this.getCompositeFlatCanvas();
+      const k = Math.min(1, GraphicEngine.PREVIEW_MAX / Math.max(cur.width, cur.height));
+      const tw = Math.max(1, Math.round(cur.width * k));
+      const th = Math.max(1, Math.round(cur.height * k));
+      while (cur.width > tw || cur.height > th) {
+        const next = document.createElement('canvas');
+        next.width = Math.max(tw, Math.ceil(cur.width / 2));
+        next.height = Math.max(th, Math.ceil(cur.height / 2));
+        const ctx = next.getContext('2d');
+        if (!ctx) return undefined;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(cur, 0, 0, next.width, next.height);
+        cur = next;
+      }
+      return cur.toDataURL('image/png');
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Dłuższy bok podglądu zapisywanego w pliku .ryc (px). */
+  public static readonly PREVIEW_MAX = 256;
+
+  /**
+   * Serializuje dokument do tekstu pliku .ryc. `withPreview` (domyślnie tak) dopisuje na początku mały podgląd dla miniaturek
+   * Eksploratora; dla wewnętrznych kopii (obiekty inteligentne) podajemy false, żeby ich nie rozdymać.
+   */
+  public saveToFigFile(withPreview = true): string {
     if (this.gradientPreview) this.commitGradientSession();
     if (this.bucketSeedPoint) this.commitPaintBucketSession();
+    return JSON.stringify(this.buildProjectFile(withPreview, (make) => make().toDataURL('image/png')), null, 2);
+  }
+
+  /**
+   * To samo co `saveToFigFile`, ale obrazy kodowane są w osobnym wątku z doborem filtrów PNG (plik zwykle o 30–70% mniejszy,
+   * dokument się przy tym nie zawiesza). Używane przy zapisie pliku .ryc.
+   */
+  public async saveToFigFileAsync(withPreview = true): Promise<string> {
+    if (this.gradientPreview) this.commitGradientSession();
+    if (this.bucketSeedPoint) this.commitPaintBucketSession();
+    const makers: (() => HTMLCanvasElement)[] = [];
+    const project = this.buildProjectFile(withPreview, (make) => {
+      makers.push(make);
+      return `@@img:${makers.length - 1}`;
+    });
+    const urls: string[] = [];
+    for (const make of makers) {
+      const canvas = make();
+      const bytes = await canvasToPngBytes(canvas);
+      canvas.width = canvas.height = 0;
+      urls.push(await new Promise<string>((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result));
+        r.onerror = () => reject(r.error);
+        r.readAsDataURL(new Blob([bytes as BlobPart], { type: 'image/png' }));
+      }));
+    }
+    return JSON.stringify(project, (_k, v) => (typeof v === 'string' && v.startsWith('@@img:') ? urls[Number(v.slice(6))] ?? '' : v), 2);
+  }
+
+  /**
+   * Kopia zapasowa (autozapis): to samo co plik .ryc, ale bitmapy nie są kodowane od razu. W miejscu obrazu stoi znacznik
+   * `@@img:N`, a `images[N]` tworzy płótno na żądanie, żeby wołający kodował je po jednym (bez trzymania w pamięci wszystkich
+   * warstw naraz) i poza głównym wątkiem (`canvas.toBlob`). Nie zatwierdza otwartych sesji (gradient, wiadro), więc niczego
+   * nie zmienia w dokumencie.
+   */
+  public snapshotForRecovery(): { project: FiguraProjectFile; images: (() => HTMLCanvasElement)[] } {
+    const images: (() => HTMLCanvasElement)[] = [];
+    const project = this.buildProjectFile(true, (make) => {
+      images.push(make);
+      return `@@img:${images.length - 1}`;
+    });
+    return { project, images };
+  }
+
+  private buildProjectFile(withPreview: boolean, enc: (make: () => HTMLCanvasElement) => string): FiguraProjectFile {
+    const preview = withPreview ? this.makePreviewDataUrl() : undefined;
     const derivedMask = (l: Layer) => l.isVector && l.maskObjects.length > 0 && !!l.maskBase && !l.maskRaster;
     const project: FiguraProjectFile = {
       format: 'FIGURA_PROJECT',
       version: '1.0',
-      title: this.title.endsWith('.fig') ? this.title : `${this.title.replace(/\.[^/.]+$/, '')}.fig`,
+      // preview MUSI być trzecim kluczem: biblioteka miniaturek czyta tylko początek pliku
+      ...(preview ? { preview } : {}),
+      title: this.title.endsWith('.ryc') ? this.title : `${this.title.replace(/\.[^/.]+$/, '')}.ryc`,
       width: this.width,
       height: this.height,
       tileSize: this.tileSize,
@@ -7060,15 +7499,15 @@ export class GraphicEngine {
         vectorObjects: l.isVector ? cloneVectorObjects(l.layerObjects) : undefined,
         maskObjects: l.isVector && l.maskGrid && l.maskObjects.length > 0 ? cloneVectorObjects(l.maskObjects) : undefined,
         maskRaster: l.isVector && l.maskGrid && l.maskRaster ? true : undefined,
-        maskBaseDataUrl: l.isVector && l.maskGrid && l.maskObjects.length > 0 && l.maskBase ? l.maskBase.compositeToFlatCanvas().toDataURL('image/png') : undefined,
+        maskBaseDataUrl: l.isVector && l.maskGrid && l.maskObjects.length > 0 && l.maskBase ? enc(() => l.maskBase!.compositeToFlatCanvas()) : undefined,
         groupId: l.groupId,
         expanded: l.isGroup ? l.expanded : undefined,
         opacity: l.opacity,
         blendMode: l.blendMode,
         // warstwa wektorowa: zapisujemy tylko obiekty - jej bitmapa jest pochodną i program odtwarza ją przy otwarciu pliku
-        dataUrl: l.isGroup || l.isAdjustment || l.isVector ? '' : l.pixelGrid.compositeToFlatCanvas().toDataURL('image/png'),
+        dataUrl: l.isGroup || l.isAdjustment || l.isVector ? '' : enc(() => l.pixelGrid.compositeToFlatCanvas()),
         // maska wektorowa (podkład + obiekty) też jest pochodną; maska rastrowa to prawdziwe dane i jest zapisywana
-        maskDataUrl: l.maskGrid && !derivedMask(l) ? l.maskGrid.compositeToFlatCanvas().toDataURL('image/png') : undefined,
+        maskDataUrl: l.maskGrid && !derivedMask(l) ? enc(() => l.maskGrid!.compositeToFlatCanvas()) : undefined,
         maskDerived: l.maskGrid && derivedMask(l) ? true : undefined,
         maskEnabled: l.maskGrid ? l.maskEnabled : undefined,
         maskLinked: l.maskGrid ? l.maskLinked : undefined,
@@ -7079,10 +7518,13 @@ export class GraphicEngine {
       // kanały alfa (zapisane zaznaczenia): biel o przezroczystości równej pokryciu
       channels:
         this.channels.alpha.length > 0
-          ? this.channels.alpha.map((c) => ({ id: c.id, name: c.name, dataUrl: c.grid.compositeToFlatCanvas().toDataURL('image/png') }))
+          ? this.channels.alpha.map((c) => ({ id: c.id, name: c.name, dataUrl: enc(() => c.grid.compositeToFlatCanvas()) }))
           : undefined,
     };
-    return JSON.stringify(project, null, 2);
+    // tekstury użytkownika użyte w obiektach i stylizacjach: plik zabiera je ze sobą
+    const usedTex = usedUserTextureIds(project.layers as any);
+    if (usedTex.size) project.textures = embedTextures(usedTex);
+    return project;
   }
 
   public async loadFromFigFile(jsonContent: string): Promise<boolean> {
@@ -7092,7 +7534,7 @@ export class GraphicEngine {
         return false;
       }
 
-      this.title = data.title || 'obraz1.fig';
+      this.title = (data.title || 'obraz1.ryc');
       this.width = data.width || 800;
       this.height = data.height || 600;
       this.tileSize = data.tileSize || DEFAULT_TILE_SIZE;
@@ -7102,6 +7544,7 @@ export class GraphicEngine {
         : [];
       this.brushEngine.ensureBufferSize(this.width, this.height);
       this.selectionManager.resize(this.width, this.height);
+      await registerTextures(data.textures);
 
       const loadedLayers: Layer[] = [];
 
@@ -7119,7 +7562,9 @@ export class GraphicEngine {
         layer.isVector = lData.isVector === true && !isGroupData && !layer.isAdjustment;
         if (layer.isVector) {
           layer.layerObjects = reviveVectorObjects(lData.vectorObjects);
-          for (const vo of layer.layerObjects) if (vo.kind === 'smart') { if (vo.png) await ensureSmartBitmap(vo.png); if (vo.disk) void ensureDiskImage(vo.disk, true); }
+          // obrazy z dysku czekamy tu (nie w tle): w Tauri plik czyta się w kilka ms, czyli zanim dokument trafi do zakładki,
+          // a hak odświeżający nie zna jeszcze tego silnika, więc obiekt zostawał narysowany bez bitmapy (pusty prostokąt)
+          for (const vo of layer.layerObjects) if (vo.kind === 'smart') { if (vo.png) await ensureSmartBitmap(vo.png); if (vo.disk) await ensureDiskImage(vo.disk, true); }
         }
         layer.groupId = typeof lData.groupId === 'string' ? lData.groupId : null;
         layer.expanded = lData.expanded !== false;
@@ -7219,7 +7664,7 @@ export class GraphicEngine {
         // pliki bez bitmap warstw wektorowych (oraz z maską wektorową bez bitmapy): render z obiektów
         if (layer.isVector && (!lData.dataUrl || (lData.maskDerived === true && layer.maskObjects.length > 0))) {
           if (!lData.dataUrl) {
-            for (const vo of layer.maskObjects) if (vo.kind === 'smart') { if (vo.png) await ensureSmartBitmap(vo.png); if (vo.disk) void ensureDiskImage(vo.disk, true); }
+            for (const vo of layer.maskObjects) if (vo.kind === 'smart') { if (vo.png) await ensureSmartBitmap(vo.png); if (vo.disk) await ensureDiskImage(vo.disk, true); }
           }
           this.vec.rebuildAll(layer);
         }
@@ -7234,7 +7679,6 @@ export class GraphicEngine {
         const list: AlphaList = [];
         for (const cd of data.channels as { id?: string; name?: string; dataUrl?: string }[]) {
           if (!cd || typeof cd.dataUrl !== 'string' || !cd.dataUrl) continue;
-          const grid = new TileGrid(this.width, this.height, this.tileSize);
           const img = await new Promise<HTMLImageElement | null>((resolve) => {
             const im = new Image();
             im.onload = () => resolve(im);
@@ -7281,7 +7725,8 @@ export class GraphicEngine {
     return canvas.toDataURL('image/jpeg', quality);
   }
 
-  public importImage(img: HTMLImageElement, layerName: string = 'Zaimportowany obraz'): void {
+  /** Dodaje obraz jako nową warstwę (bez skalowania, nadmiar poza płótnem jest odcinany). `centered`: obraz wyśrodkowany zamiast przy lewym górnym rogu. */
+  public importImage(img: HTMLImageElement, layerName: string = 'Zaimportowany obraz', centered = false): void {
     this.saveStructureSnapshot('Zaimportowanie obrazu');
     const layer = new Layer(`layer_${Date.now()}`, layerName, this.width, this.height, this.tileSize);
 
@@ -7290,7 +7735,9 @@ export class GraphicEngine {
     tempCanvas.height = this.height;
     const tctx = tempCanvas.getContext('2d');
     if (tctx) {
-      tctx.drawImage(img, 0, 0); // bez skalowania: nadmiar poza płótnem jest odcinany
+      // bez skalowania: nadmiar poza płótnem jest odcinany
+      if (centered) tctx.drawImage(img, Math.round((this.width - img.width) / 2), Math.round((this.height - img.height) / 2));
+      else tctx.drawImage(img, 0, 0);
 
       for (let ty = 0; ty < layer.tileGrid.rows; ty++) {
         for (let tx = 0; tx < layer.tileGrid.cols; tx++) {

@@ -7,7 +7,7 @@ export type Pt = { x: number; y: number };
 export type Quad = [Pt, Pt, Pt, Pt];
 
 /** Macierz 3x3 (wierszami) przekształcająca kwadrat jednostkowy (0,0),(1,0),(1,1),(0,1) na czworokąt. */
-export function homographyUnitToQuad(q: Quad): number[] | null {
+function homographyUnitToQuad(q: Quad): number[] | null {
   const [p0, p1, p2, p3] = q;
   const dx1 = p1.x - p2.x;
   const dx2 = p3.x - p2.x;
@@ -35,7 +35,7 @@ export function homographyUnitToQuad(q: Quad): number[] | null {
   return [a, b, c, d, e, f, g, h, 1];
 }
 
-export function invert3(m: number[]): number[] | null {
+function invert3(m: number[]): number[] | null {
   const [a, b, c, d, e, f, g, h, i] = m;
   const A = e * i - f * h;
   const B = -(d * i - f * g);
@@ -56,7 +56,7 @@ export function invert3(m: number[]): number[] | null {
   ];
 }
 
-export function applyH(m: number[], x: number, y: number): Pt {
+function applyH(m: number[], x: number, y: number): Pt {
   const w = m[6] * x + m[7] * y + m[8];
   return { x: (m[0] * x + m[1] * y + m[2]) / w, y: (m[3] * x + m[4] * y + m[5]) / w };
 }
@@ -77,7 +77,7 @@ export function isConvexQuad(q: Quad): boolean {
   return true;
 }
 
-export function quadBounds(q: Quad): { minX: number; minY: number; maxX: number; maxY: number } {
+function quadBounds(q: Quad): { minX: number; minY: number; maxX: number; maxY: number } {
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;

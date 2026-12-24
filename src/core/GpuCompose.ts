@@ -28,6 +28,7 @@ import type { GraphicEngine } from './GraphicEngine.ts';
 import { settings } from './Settings.ts';
 import type { Layer } from './Layer.ts';
 import type { TileGrid } from './TileGrid.ts';
+import type { VecGrid } from './VectorView.ts';
 import { SparseSurface, TilePool } from './GpuTilePool.ts';
 import type { SKBlendMode, SKRectI } from './types.ts';
 import type { FxContext } from './Filters.ts';
@@ -79,6 +80,15 @@ export interface GpuPreviewRaster {
   y: number;
 }
 
+/**
+ * Tryb wektorowy: okno rastra jest w pikselach EKRANU (s = zoom), a warstwy wektorowe pochodzą z gotowych jednostek ostrego
+ * widoku (`VectorViewCache`) zamiast z siatki pikseli płótna. `grid` zwraca siatkę jednostek, 'empty' dla pustej warstwy albo
+ * null, gdy nie wszystkie potrzebne jednostki są gotowe (kompozytor oddaje wtedy klatkę ścieżce procesorowej).
+ */
+export interface GpuVecHost {
+  grid: (layer: Layer, win: GpuWindow, docW: number, docH: number) => VecGrid | 'empty' | null;
+}
+
 export interface GpuPreviewSource {
   blendMode: SKBlendMode;
   /** Obszar podglądu w układzie dokumentu (null = całe okno). */
@@ -101,6 +111,10 @@ const MODE_ID: Record<string, number> = {
   Difference: 10,
   Exclusion: 11,
   Clear: 12,
+  Hue: 13,
+  Saturation: 14,
+  Color: 15,
+  Luminosity: 16,
 };
 const modeId = (m: SKBlendMode): number => MODE_ID[m] ?? 0;
 
@@ -127,6 +141,30 @@ float bch(int m, float b, float s) {
   if (m == 11) return b + s - 2.0 * b * s;
   return s;
 }
+float lum3(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
+vec3 clipColor(vec3 c) {
+  float l = lum3(c);
+  float n = min(c.r, min(c.g, c.b));
+  float x = max(c.r, max(c.g, c.b));
+  if (n < 0.0) c = l + (c - l) * l / (l - n);
+  if (x > 1.0) c = l + (c - l) * (1.0 - l) / (x - l);
+  return c;
+}
+vec3 setLum3(vec3 c, float l) { return clipColor(c + (l - lum3(c))); }
+float sat3(vec3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }
+vec3 setSat3(vec3 c, float s) {
+  float mn = min(c.r, min(c.g, c.b));
+  float mx = max(c.r, max(c.g, c.b));
+  if (mx <= mn) return vec3(0.0);
+  return (c - mn) * s / (mx - mn);
+}
+/** Tryby niedzielne (nie działają na każdą składową osobno): 13 odcień, 14 nasycenie, 15 kolor, 16 luminancja. */
+vec3 blendNonSep(int m, vec3 cb, vec3 cs) {
+  if (m == 13) return setLum3(setSat3(cs, sat3(cb)), lum3(cb));
+  if (m == 14) return setLum3(setSat3(cb, sat3(cs)), lum3(cb));
+  if (m == 15) return setLum3(cs, lum3(cb));
+  return setLum3(cb, lum3(cs));
+}
 /** B: tło (RGB * alfa, alfa); S: źródło w prostych kolorach; g: krycie. Wynik: RGB * alfa, alfa. */
 vec4 blendOver(vec4 B, vec4 S, float g, int mode) {
   float as = S.a * g;
@@ -136,7 +174,8 @@ vec4 blendOver(vec4 B, vec4 S, float g, int mode) {
   if (ao <= 0.0) return vec4(0.0);
   vec3 cb = ab > 0.0 ? B.rgb / ab : vec3(0.0);
   vec3 bl = S.rgb;
-  if (mode != 0) bl = vec3(bch(mode, cb.r, S.r), bch(mode, cb.g, S.g), bch(mode, cb.b, S.b));
+  if (mode >= 13) bl = blendNonSep(mode, cb, S.rgb);
+  else if (mode != 0) bl = vec3(bch(mode, cb.r, S.r), bch(mode, cb.g, S.g), bch(mode, cb.b, S.b));
   vec3 co = (1.0 - ab) * as * S.rgb + (1.0 - as) * B.rgb + as * ab * bl;
   return vec4(co, ao);
 }
@@ -163,6 +202,17 @@ vec4 fetchPre(ivec2 q) {
 }
 void main() {
   ivec2 r = ivec2(gl_FragCoord.xy);
+  if (uS >= 2.0) {
+    // duże powiększenie: bez wygładzania (piksele jako bloki), jak w ścieżce procesorowej
+    ivec2 q = ivec2(floor(uOrg + (vec2(r) + 0.5) / uS));
+    if (q.x < 0 || q.y < 0 || q.x >= uDoc.x || q.y >= uDoc.y) { o = vec4(0.0); return; }
+    vec4 c = srcTexel(q);
+    if (uGray == 1) {
+      float g = floor(dot(c.rgb * 255.0, vec3(0.299, 0.587, 0.114)) * c.a + 0.5) / 255.0;
+      o = vec4(vec3(g), 1.0);
+    } else o = c;
+    return;
+  }
   if (uS == 1.0) {
     ivec2 q = ivec2(floor(uOrg + 0.5)) + r;
     if (q.x < 0 || q.y < 0 || q.x >= uDoc.x || q.y >= uDoc.y) { o = vec4(0.0); return; }
@@ -187,7 +237,7 @@ void main() {
 }`;
 
 /** Pełny shader próbkowania dla danej puli (liczba kawałków atlasu i rozmiar kafelka są jego stałymi). */
-export const sparseSampleShader = (pool: TilePool): string => GL_HEAD + BLEND_FN + pool.glsl() + SAMPLE_BODY;
+const sparseSampleShader = (pool: TilePool): string => GL_HEAD + BLEND_FN + pool.glsl() + SAMPLE_BODY;
 
 /** Podgląd narzędzia (tekstura z mnożeniem alfa) nałożony na zawartość (proste kolory) z trybem mieszania narzędzia. */
 const FS_PREV =
@@ -545,6 +595,24 @@ export class GpuComposer {
     });
   }
 
+  /** Jednostki ostrego widoku warstwy wektorowej: przestrzeń „dokument × zoom”, próbkowanie 1:1 (bez interpolacji). */
+  private passSampleVec(g: GL, sf: SparseSurface, dst: Tex, win: GpuWindow, docW: number, docH: number): void {
+    const tp = sf.pool;
+    const p = kitProg(g, `gc_sample_${tp.ts}_${tp.chunkCount}`, sparseSampleShader(tp));
+    const s = win.s;
+    kitPass(g, p, dst, win.W, win.H, () => {
+      tp.bind(sf);
+      this.u1i(g, p, 'uPT', 0);
+      for (let c = 0; c < tp.chunkCount; c++) this.u1i(g, p, `uA${c}`, 1 + c);
+      g.uniform2i(kitUni(g, p, 'uSrcDim'), sf.width, sf.height);
+      g.uniform2i(kitUni(g, p, 'uDoc'), sf.width, sf.height);
+      g.uniform2f(kitUni(g, p, 'uOrg'), Math.round(win.ox * s), Math.round(win.oy * s));
+      this.u1f(g, p, 'uS', 1);
+      this.u1i(g, p, 'uGray', 0);
+      g.uniform4i(kitUni(g, p, 'uCov'), 0, 0, 0, 0);
+    });
+  }
+
   private passPrev(g: GL, dst: Tex, out: Tex, win: GpuWindow, pr: { x: number; y: number; w: number; h: number }, mode: number): void {
     const p = this.pr(g, 'gc_prev', FS_PREV);
     kitPass(g, p, out, win.W, win.H, () => {
@@ -818,7 +886,7 @@ export class GpuComposer {
    * Składa widok. Zwraca płótno WebGL (rozmiar widoku) z wynikiem albo null, gdy tej konfiguracji nie obsługujemy.
    * Wynik trzeba skopiować (drawImage) w tym samym zadaniu.
    */
-  public compose(view: GpuView, preview: GpuPreviewSource | null, live: GpuPreviewSource | null = null): HTMLCanvasElement | null {
+  public compose(view: GpuView, preview: GpuPreviewSource | null, live: GpuPreviewSource | null = null, vec: GpuVecHost | null = null): HTMLCanvasElement | null {
     if (this.broken) return null;
     const g = kitGl();
     if (!g) return null;
@@ -827,7 +895,7 @@ export class GpuComposer {
       this.g = g;
     }
     try {
-      return this.composeImpl(g, view, preview, live);
+      return this.composeImpl(g, view, preview, live, vec);
     } catch (e) {
       console.warn('GpuCompose', e);
       this.broken = true;
@@ -835,7 +903,7 @@ export class GpuComposer {
     }
   }
 
-  private composeImpl(g: GL, view: GpuView, preview: GpuPreviewSource | null, live: GpuPreviewSource | null): HTMLCanvasElement | null {
+  private composeImpl(g: GL, view: GpuView, preview: GpuPreviewSource | null, live: GpuPreviewSource | null, vec: GpuVecHost | null): HTMLCanvasElement | null {
     const eng = this.eng;
     this.frame++;
     this.lastStats = { layers: 0, uploads: 0, chains: 0, cached: 0, w: 0, h: 0, skipped: 0, slots: 0, atlasMiB: 0 };
@@ -858,7 +926,7 @@ export class GpuComposer {
     let rh: number;
     let offX = 0;
     let offY = 0;
-    if (z >= 1) {
+    if (z >= 1 && !vec) {
       s = 1;
       const x0 = Math.max(0, Math.floor(-view.left / z) - 1);
       const y0 = Math.max(0, Math.floor(-view.top / z) - 1);
@@ -999,6 +1067,15 @@ export class GpuComposer {
       if (grid.width !== docW || grid.height !== docH) return null;
       const gray = layer.grayView;
       const mg = layer.maskGridPeek;
+      // tryb wektorowy: warstwa wektorowa z ostrych jednostek; to, czego GPU nie składa ostro (maska wektorowa, widok szarości,
+      // podgląd / edycja „na żywo” na tej warstwie), zostaje ścieżce procesorowej
+      let vgrid: VecGrid | 'empty' | null = null;
+      if (vec && layer.isVector) {
+        if (gray || live || (isActive && (preview || layer.editMask)) || (!!mg && layer.maskEnabled && !layer.maskRaster && !!layer.maskBase)) return null;
+        vgrid = vec.grid(layer, win, docW, docH);
+        if (!vgrid) return null;
+        if (vgrid === 'empty') continue;
+      }
       const hasMask = !!mg && layer.maskEnabled && !gray;
       const editingMask = isActive && layer.editMask && hasMask;
       const corr = layer.hasActiveCorrections;
@@ -1020,7 +1097,12 @@ export class GpuComposer {
         }
       }
       let gp: SparseSurface | null = null;
-      if (!liveCur) {
+      if (!liveCur && vgrid) {
+        const px = Math.round(win.ox * s);
+        const py = Math.round(win.oy * s);
+        gp = this.syncGrid(g, vgrid as unknown as TileGrid, Math.max(0, px - 1), Math.max(0, py - 1), Math.min(vgrid.width, px + W + 1), Math.min(vgrid.height, py + H + 1));
+        if (!gp) return null;
+      } else if (!liveCur) {
         if (layer.isVector) layer.ensurePixels();
         gp = this.syncGrid(g, grid, dx0, dy0, dx1, dy1);
         if (!gp) return null;
@@ -1054,6 +1136,7 @@ export class GpuComposer {
 
       let cur: Tex = t1;
       if (liveCur) cur = liveCur;
+      else if (vgrid) this.passSampleVec(g, gp!, t1, win, docW, docH);
       else this.passSample(g, gp!, t1, win, gray, docW, docH);
       if (editingMask && liveMask) {
         this.passMask(g, t1, liveMask, t4, win);
@@ -1118,7 +1201,7 @@ export class GpuComposer {
     g.uniform2i(kitUni(g, dp, 'uWin'), W, H);
     g.uniform2i(kitUni(g, dp, 'uView'), view.width, view.height);
     g.uniform4f(kitUni(g, dp, 'uDoc'), view.left, view.top, view.left + docW * z, view.top + docH * z);
-    if (z >= 1) {
+    if (z >= 1 && !vec) {
       this.u1i(g, dp, 'uKind', z < 2 ? 1 : 0);
       g.uniform4f(kitUni(g, dp, 'uMap'), view.left + TIE_EPS + win.ox * z, view.top + TIE_EPS + win.oy * z, z, 0);
     } else {

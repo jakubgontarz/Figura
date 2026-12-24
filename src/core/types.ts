@@ -39,6 +39,10 @@ export type SKBlendMode =
   | 'SoftLight'   // Łagodne światło
   | 'Difference'  // Różnica
   | 'Exclusion'   // Wykluczenie
+  | 'Hue'         // Odcień (barwa źródła, nasycenie i jasność tła)
+  | 'Saturation'  // Nasycenie
+  | 'Color'       // Kolor (barwa i nasycenie źródła, jasność tła)
+  | 'Luminosity'  // Luminancja (jasność źródła, kolor tła)
   | 'Clear'       // Czyszczenie / Gumka
   | 'PassThrough'; // Przepuszczanie (tylko grupy): warstwy grupy mieszają się z tym, co jest pod grupą
 
@@ -62,7 +66,19 @@ export const BLEND_MODES: BlendModeInfo[] = [
   { id: 'SoftLight', namePl: 'Łagodne światło', canvasCompositeOp: 'soft-light', csharpEnum: 'SKBlendMode.SoftLight' },
   { id: 'Difference', namePl: 'Różnica', canvasCompositeOp: 'difference', csharpEnum: 'SKBlendMode.Difference' },
   { id: 'Exclusion', namePl: 'Wykluczenie', canvasCompositeOp: 'exclusion', csharpEnum: 'SKBlendMode.Exclusion' },
+  { id: 'Hue', namePl: 'Odcień', canvasCompositeOp: 'hue', csharpEnum: 'SKBlendMode.Hue' },
+  { id: 'Saturation', namePl: 'Nasycenie', canvasCompositeOp: 'saturation', csharpEnum: 'SKBlendMode.Saturation' },
+  { id: 'Color', namePl: 'Kolor', canvasCompositeOp: 'color', csharpEnum: 'SKBlendMode.Color' },
+  { id: 'Luminosity', namePl: 'Luminancja', canvasCompositeOp: 'luminosity', csharpEnum: 'SKBlendMode.Luminosity' },
 ];
+
+/**
+ * Operacja składania pociągnięcia pędzla na warstwę. Przy blokadzie przezroczystości zwykłe mieszanie rysuje tylko
+ * tam, gdzie warstwa już ma piksele (`source-atop`); inne tryby mieszania są poprawiane po złożeniu (patrz BrushEngine).
+ */
+export function brushCompositeOperation(blendMode: SKBlendMode, lockAlpha?: boolean): GlobalCompositeOperation {
+  return lockAlpha && blendMode === 'SrcOver' ? 'source-atop' : getCanvasCompositeOperation(blendMode);
+}
 
 export function getCanvasCompositeOperation(blendMode: SKBlendMode): GlobalCompositeOperation {
   switch (blendMode) {
@@ -90,6 +106,14 @@ export function getCanvasCompositeOperation(blendMode: SKBlendMode): GlobalCompo
       return 'difference';
     case 'Exclusion':
       return 'exclusion';
+    case 'Hue':
+      return 'hue';
+    case 'Saturation':
+      return 'saturation';
+    case 'Color':
+      return 'color';
+    case 'Luminosity':
+      return 'luminosity';
     case 'SrcOver':
     default:
       return 'source-over';
@@ -124,18 +148,85 @@ export function hexToSkColor(hex: string, alpha: number = 255): SKColor {
   };
 }
 
+/** Kształt końcówki pędzla: pięć kształtów geometrycznych i trzy proceduralne faktury (włosie, kreda, rozprysk). */
+export type BrushShape = 'round' | 'square' | 'diamond' | 'triangle' | 'star' | 'bristle' | 'chalk' | 'splatter';
+/** Kąt końcówki: stały (wybrany), podążający za kierunkiem ruchu albo losowy dla każdej odbitki. */
+export type BrushAngleMode = 'fixed' | 'follow' | 'random';
+/** Źródło dynamiki: skąd bierze się wartość 0..1 sterująca parametrem pędzla. */
+export type DynSource = 'none' | 'pressure' | 'speed' | 'tilt' | 'fade' | 'random';
+/** Przypisanie źródła do parametru: wynik to mnożnik od `min` do `max` (w % wartości bazowej; min może być większe od max). */
+export interface DynMap {
+  src: DynSource;
+  min: number; // 0..100 %
+  max: number; // 0..100 %
+}
+
+/** Wybór pieczątki: konkretny numer, kolejne po kolei (cyklicznie) albo losowa. */
+export type StampMode = 'index' | 'sequence' | 'random';
+/** Kolor pieczątki: oryginalny; kolor pędzla z kształtem z przezroczystości; kolor pędzla z kształtem z ciemnych miejsc (szarości). */
+export type StampColor = 'original' | 'alpha' | 'dark';
+/** Odwołanie pędzla do zestawu pieczątek z biblioteki (`core/StampLibrary.ts`; same bitmapy nie są częścią presetu). */
+export interface StampRef {
+  setId: string;
+  mode: StampMode;
+  index: number; // numer pieczątki (od 1) w trybie „numer”
+  color: StampColor;
+}
+
+/** Zaawansowane parametry pędzla (końcówka, rozrzut, ziarno, dynamika). Brak parametrów = zwykły okrągły pędzel. */
+export interface BrushParams {
+  /** Rodzaj końcówki: parametryczna (kształt) albo pieczątki z bitmap (`stamp`) */
+  kind: 'param' | 'stamp';
+  stamp: StampRef | null;
+  shape: BrushShape;
+  roundness: number;     // Zwężenie: 5..100 % (100 = koło, mniej = coraz węższa elipsa)
+  angle: number;         // Kąt końcówki: -180..180°
+  angleMode: BrushAngleMode;
+  angleJitter: number;   // Zmienność kąta: 0..100 % (± 180°)
+  flow: number;          // Przepływ (krycie pojedynczej odbitki): 1..100 %
+  sizeJitter: number;    // Zmienność rozmiaru: 0..100 %
+  scatter: number;       // Rozrzut odbitek: 0..300 % rozmiaru
+  count: number;         // Odbitek na jeden krok: 1..8
+  grain: number;         // Ziarno papieru: 0..100 %
+  grainScale: number;    // Skala ziarna: 25..400 %
+  smoothing: number;     // Stabilizacja pociągnięcia: 0..100
+  sensitivity: number;   // Czułość nacisku: -100..100 (dodatnia: lekki dotyk daje więcej)
+  fadeLength: number;    // Długość zanikania (źródło „zanikanie”): 20..5000 px
+  /** Odchylenie koloru odbitki: osobne źródło i zakres „od–do” dla każdego składnika; wartości ze znakiem (odchylenie od koloru pędzla) */
+  dynHue: DynMap;        // odcień: -180..180°
+  dynSat: DynMap;        // nasycenie: -100..100 %
+  dynLight: DynMap;      // jasność: -100..100 % (100 = pół skali jasności)
+  dynSize: DynMap;
+  dynFlow: DynMap;
+  dynHardness: DynMap;
+  dynRoundness: DynMap;
+}
+
 export interface BrushSettings {
   size: number;          // Rozmiar w px: 1..2000
   hardness: number;      // Twardość: 0..100%
   antiAliasing: boolean; // Wygładzanie (wł/wył)
   spacing: number;       // Odstęp w %: 1..500%
   blendMode: SKBlendMode;// Tryb mieszania pędzla
+  /** Blokada przezroczystości: pędzel zmienia tylko kolor istniejących pikseli, nie dodaje krycia (tylko pędzel, nie gumka) */
+  lockAlpha?: boolean;
   color: SKColor;        // Kolor pędzla (RGB + A)
+  /** Zaawansowana końcówka i dynamika (patrz `core/BrushTip.ts`); brak = zwykły okrągły pędzel */
+  params?: BrushParams;
 }
+
+import type { GradStop } from './Styles.ts';
+import type { TextureFill } from './Textures.ts';
 
 export type SelectionCombineMode = 'replace' | 'add' | 'subtract' | 'intersect' | 'invert';
 export type SelectionConstraint = 'normal' | 'fixed-ratio' | 'fixed-size';
 export type WandSamplingMode = 'contiguous' | 'global';
+/**
+ * Metoda porównywania kolorów w różdżce i wiadrze (tolerancja dotyczy wybranej wielkości):
+ * rgb = odległość w RGB (z alfą), luma = jasność, value = wartość (HSV V), chroma = jaskrawość (max−min kanałów),
+ * saturation = nasycenie (HSV S), hue = odcień (kołowy), red/green/blue = pojedynczy kanał, alpha = przezroczystość.
+ */
+export type WandMetric = 'rgb' | 'luma' | 'value' | 'chroma' | 'saturation' | 'hue' | 'red' | 'green' | 'blue' | 'alpha';
 export type WandSampleSource = 'image' | 'layer'; // 'image' = Wszystkie widoczne warstwy (Obraz) | 'layer' = Tylko aktywna warstwa (Warstwa)
 export type InterpolationMode = 'nearest-neighbor' | 'bilinear' | 'bicubic';
 
@@ -145,10 +236,13 @@ export interface PipetteSettings {
   showLoupe: boolean;              // Okrągły obszar przybliżenia (lupa)
 }
 
-export type LassoMode = 'freehand' | 'polygon';
+export type LassoMode = 'freehand' | 'polygon' | 'magnetic';
 
 export interface SelectionSettings {
-  lassoMode: LassoMode;            // Lasso: 'freehand' (jednym pociągnięciem) | 'polygon' (punkt po punkcie: klik = prosta, przeciągnięcie = odręcznie)
+  lassoMode: LassoMode;            // Lasso: 'freehand' (jednym pociągnięciem) | 'polygon' (punkt po punkcie: klik = prosta, przeciągnięcie = odręcznie) | 'magnetic' (ścieżka przylega do krawędzi obrazu)
+  magWidth: number;                // Lasso magnetyczne: szerokość przyciągania kursora do krawędzi (px)
+  magContrast: number;             // Lasso magnetyczne: kontrast 1..100 (czułość na słabe krawędzie)
+  magFreq: number;                 // Lasso magnetyczne: częstotliwość punktów 0..100 (więcej = gęstsze automatyczne punkty)
   mode: SelectionCombineMode;      // Tryb: Zastąp, Dodaj, Odejmij, Część wspólna, Odwróć
   constraint: SelectionConstraint; // Rozmiar: Dowolny, Stały stosunek, Stały rozmiar
   ratioW: number;                  // np. 16
@@ -158,6 +252,8 @@ export interface SelectionSettings {
   feather: number;                 // Piórkowanie: 0..100 px
   tolerance: number;               // Czułość / Tolerancja dla Różdżki: 0..100%
   wandMode: WandSamplingMode;      // 'contiguous' (Wskazany obszar) | 'global' (Na całym obrazie)
+  wandMetric?: WandMetric;         // Metoda porównywania kolorów (domyślnie 'rgb')
+  selShapeKind?: ShapeKind;        // Zaznaczenie kształtem: rodzaj kształtu (domyślnie prostokąt)
   sampleSource: WandSampleSource;  // 'image' (Obraz) | 'layer' (Warstwa)
   interpolation: InterpolationMode;// Próbkowanie: Najbliższe sąsiedztwo, Dwuliniowe, Dwusześcienne
 }
@@ -178,6 +274,8 @@ export interface GradientSettings {
   repeat: GradientRepeatMode;
   reverse: boolean;
   blendMode?: SKBlendMode;
+  /** Własny gradient (punkty koloru i krycia, ten sam model co „Nakładka gradientu”); brak = kolor główny → dodatkowy */
+  stops?: GradStop[];
 }
 
 export type StrokeDashStyle = 'solid' | 'dashed' | 'dotted' | 'dash-dot' | 'long-dash';
@@ -205,12 +303,30 @@ export type StrokeAlignment = 'center' | 'inside' | 'outside';
 /** Zakończenia linii (końce otwartej linii / krzywej). */
 export type StrokeLineCap = 'butt' | 'round' | 'square';
 
-/** Wypełnienie zamkniętej krzywej: brak, kolor główny albo kolor dodatkowy. */
-export type PathFillMode = 'none' | 'primary' | 'secondary';
+/** Rodzaj gradientu wypełnienia figur i zamkniętych krzywych (rysowany natywnie względem obwiedni kształtu). */
+export type FillGradientType = GradientType;
+/** Gradient wypełnienia: punkty (kolor + krycie), rodzaj, kąt (0° = od lewej do prawej, 90° = od góry do dołu) i odwrócenie. */
+export interface ShapeGradient {
+  type: FillGradientType;
+  angle: number;
+  reverse: boolean;
+  stops: GradStop[];
+}
+/** Wypełnienie figury: jak dla tekstu plus gradient. */
+export type VectorFillMode = ShapeFillMode | 'gradient' | 'texture';
+
+/** Wypełnienie zamkniętej krzywej: brak, kolor główny, kolor dodatkowy albo gradient. */
+export type PathFillMode = 'none' | 'primary' | 'secondary' | 'gradient' | 'texture';
 
 export interface VectorShapeSettings {
+  /** Tylko wewnętrznie (widok wektorowy): obiekt jest już przyciągnięty do pikseli dokumentu – bez przyciągania w rendererze */
+  noSnap?: boolean;
   shapeKind: ShapeKind;
-  fillMode: ShapeFillMode;
+  fillMode: VectorFillMode;
+  /** Gradient dla `fillMode: 'gradient'` (punkty uzupełnia aplikacja z wybranego gradientu) */
+  fillGradient?: ShapeGradient;
+  /** Tekstura dla `fillMode: 'texture'` (wzór, skala, kąt, kolory) */
+  fillTexture?: TextureFill;
   strokeWidth: number;          // 0..200 px
   strokeColor: SKColor;
   fillColor: SKColor;
@@ -251,9 +367,14 @@ export interface TextToolSettings extends TextCharStyle {
   strokeColor: SKColor;    // kolor główny (np. wypełnienie lub obrys zależnie od fillMode)
   fillColor: SKColor;      // kolor dodatkowy (np. obrys lub wypełnienie zależnie od fillMode)
   blendMode: SKBlendMode;
+  /** tylko podczas edycji tekstu wzdłuż ścieżki: przesunięcie początku tekstu i odstęp od ścieżki (px); brak = zwykły tekst */
+  pathOffset?: number;
+  pathGap?: number;
 }
 
 export interface LineAndCurveSettings {
+  /** Tylko wewnętrznie (widok wektorowy): obiekt jest już przyciągnięty do pikseli dokumentu – bez przyciągania w rendererze */
+  noSnap?: boolean;
   strokeWidth: number;
   strokeColor: SKColor;
   dashStyle: StrokeDashStyle;
@@ -270,6 +391,10 @@ export interface LineAndCurveSettings {
   /** Wypełnienie zamkniętej krzywej (kolor dodatkowy = fillColor) */
   fillMode: PathFillMode;
   fillColor: SKColor;
+  /** Gradient dla `fillMode: 'gradient'` */
+  fillGradient?: ShapeGradient;
+  /** Tekstura dla `fillMode: 'texture'` */
+  fillTexture?: TextureFill;
   /** Wyrównanie obrysu zamkniętej krzywej względem jej brzegu */
   strokeAlignment: StrokeAlignment;
 }
@@ -329,6 +454,16 @@ export interface ColorReplaceSettings {
   mode: ColorReplaceMode;// 'single' = Pojedynczy (próbkowany przy kliknięciu) | 'secondary' = Kolor dodatkowy
 }
 
+/** Łatka (inpainting): klasyczne wypełnianie zamalowanego miejsca treścią z otoczenia, bez AI. */
+export type PatchQuality = 'fast' | 'normal' | 'high';
+
+export interface PatchSettings {
+  size: number;        // 1..2000 px (średnica pędzla maski)
+  hardness: number;    // 0..100%: 100 = ostry brzeg wypełnienia, mniej = miękkie przejście wypełnienia w oryginał
+  grow: number;        // 0..50 px: o ile poszerzyć zamalowany obszar (obejmuje obwódki i półcienie usuwanego obiektu)
+  quality: PatchQuality; // 'fast' | 'normal' | 'high' (liczba iteracji)
+}
+
 export type StampSampleSource = 'image' | 'layer';
 export type StampSourceMode = 'fixed' | 'selected' | 'relative'; // 'nieruchomy' | 'wybrany' | 'względny'
 
@@ -349,11 +484,12 @@ export type ToolType =
   | 'color-replace'
   | 'stamp'
   | 'deform'
+  | 'patch'
   | 'pipette'
   | 'select-rect'
-  | 'select-ellipse'
   | 'select-lasso'
   | 'magic-wand'
+  | 'ai-select'
   | 'transform-selection'
   | 'transform-content'
   | 'bucket'
@@ -386,6 +522,12 @@ export interface SmartObjectSettings {
 export interface FiguraProjectFile {
   format: 'FIGURA_PROJECT';
   version: '1.0';
+  /**
+   * Mały podgląd dokumentu (PNG jako data URL, dłuższy bok ≤ 256 px). Zapisywany ZARAZ po `version`, czyli na początku pliku:
+   * z niego korzysta biblioteka miniaturek Eksploratora (src-tauri/figura-thumbs), która czyta tylko początek pliku.
+   * Program przy otwieraniu pliku go ignoruje.
+   */
+  preview?: string;
   title: string;
   width: number;
   height: number;
@@ -394,6 +536,8 @@ export interface FiguraProjectFile {
   /** Prowadnice obrazu (niezależne od warstw) */
   guides?: { id: string; axis: 'h' | 'v'; pos: number }[];
   activeLayerIndex: number;
+  /** Tekstury użytkownika użyte w dokumencie (wypełnienia obiektów i nakładki tekstury) */
+  textures?: { id: string; name: string; w: number; h: number; png: string }[];
   /** Kanały alfa (zapisane zaznaczenia): PNG z pokryciem w kanale alfa */
   channels?: { id: string; name: string; dataUrl: string }[];
   layers: {

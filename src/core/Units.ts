@@ -11,11 +11,6 @@ export const UNIT_LABEL: Record<LengthUnit, string> = { px: 'px', mm: 'mm', cm: 
 export const MM_PER_INCH = 25.4;
 export const DEFAULT_DPI = 96;
 
-export const pxToMm = (px: number, dpi: number): number => (px * MM_PER_INCH) / dpi;
-export const mmToPx = (mm: number, dpi: number): number => (mm * dpi) / MM_PER_INCH;
-
-/** Napis z milimetrami z dokładnością do dwóch miejsc po przecinku. */
-export const fmtMm = (px: number, dpi: number): string => pxToMm(px, dpi).toFixed(2);
 
 export interface DocPreset {
   id: string;

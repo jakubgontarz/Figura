@@ -7,13 +7,14 @@ import {
   LineAndCurveSettings,
   SKBlendMode,
   SKPoint,
+  ShapeGradient,
   TextCharStyle,
   TextToolSettings,
   VectorShapeSettings,
   getCanvasCompositeOperation,
 } from './types.ts';
-import { PenNode, cloneNodes, nearestOnPath, penAllPoints } from './PenPath.ts';
-import { markWindowedContext, renderVectorLine, renderVectorPath, renderVectorShape, unmarkWindowedContext } from './VectorRenderer.ts';
+import { PenNode, cloneNodes, nearestOnPath, penAllPoints, pathWithHoles } from './PenPath.ts';
+import { markWindowedContext, renderVectorLine, renderVectorPath, renderVectorShape, snapNodes, snapPoint, snapShapeBox, unmarkWindowedContext } from './VectorRenderer.ts';
 import { drawSmartBitmap, getSmartBitmap } from './SmartObjects.ts';
 import { DiskImageRef, drawDiskBitmap } from './DiskImages.ts';
 
@@ -23,6 +24,7 @@ function reviveDisk(d: unknown): DiskImageRef | undefined {
   if (!r || typeof r.key !== 'string' || typeof r.name !== 'string') return undefined;
   return { key: r.key, name: r.name, path: typeof r.path === 'string' ? r.path : null, w: Number(r.w) || 1, h: Number(r.h) || 1 };
 }
+import { TextPathData, cloneTextPath, pathTextExtent, renderPathText } from './TextOnPath.ts';
 import { RichText, TextRun, getTextInnerWidth, getTextInset, getTextLayoutOptions, layoutText, pickCharStyle, renderVectorText } from './TextEngine.ts';
 
 /**
@@ -51,6 +53,8 @@ export interface VecPath extends Base {
   settings: LineAndCurveSettings;
   /** true = narysowana Pisakiem (swobodnie) */
   freehand?: boolean;
+  /** Otwory krzywej zamkniętej (zamknięte pętle wycinane z wypełnienia, obrysowane jak krzywa). Leżą wewnątrz `nodes`. */
+  holes?: PenNode[][];
 }
 
 export interface VecShape extends Base {
@@ -74,6 +78,8 @@ export interface VecText extends Base {
   runs: TextRun[];
   settings: TextToolSettings;
   fallback: TextCharStyle;
+  /** tekst wzdłuż ścieżki: ścieżka (węzły) i ułożenie liter; ramka (center/width/height) jest wtedy tylko punktem odniesienia */
+  path?: TextPathData;
   /** tylko kopie przeskalowane do rysowania: oryginał w jednostkach dokumentu i łączna skala (układ tekstu liczymy w dokumencie) */
   docSrc?: { obj: VecText; S: number };
 }
@@ -90,7 +96,7 @@ export interface VecSmart extends Base {
   /** rozmiar wewnętrznego dokumentu (piksele) */
   docW: number;
   docH: number;
-  /** wewnętrzny dokument (plik .fig jako tekst); null = przezroczyste tło bez zawartości */
+  /** wewnętrzny dokument (plik .ryc jako tekst); null = przezroczyste tło bez zawartości */
   fig: string | null;
   /** spłaszczony wynik wewnętrznego dokumentu (PNG data URL); null = przezroczysty */
   png: string | null;
@@ -116,11 +122,13 @@ export function newVectorId(): string {
 const cp = (p: SKPoint): SKPoint => ({ x: p.x, y: p.y });
 const cloneColor = <T extends { r: number; g: number; b: number; a: number }>(c: T): T => ({ ...c });
 
+const cloneGradient = (g: ShapeGradient | undefined): ShapeGradient | undefined => (g ? { ...g, stops: g.stops.map((x) => ({ ...x })) } : undefined);
+
 function cloneLineSettings(s: LineAndCurveSettings): LineAndCurveSettings {
-  return { ...s, strokeColor: cloneColor(s.strokeColor), fillColor: cloneColor(s.fillColor) };
+  return { ...s, strokeColor: cloneColor(s.strokeColor), fillColor: cloneColor(s.fillColor), fillGradient: cloneGradient(s.fillGradient), fillTexture: s.fillTexture ? { ...s.fillTexture } : undefined };
 }
 function cloneShapeSettings(s: VectorShapeSettings): VectorShapeSettings {
-  return { ...s, strokeColor: cloneColor(s.strokeColor), fillColor: cloneColor(s.fillColor) };
+  return { ...s, strokeColor: cloneColor(s.strokeColor), fillColor: cloneColor(s.fillColor), fillGradient: cloneGradient(s.fillGradient), fillTexture: s.fillTexture ? { ...s.fillTexture } : undefined };
 }
 function cloneTextSettings(s: TextToolSettings): TextToolSettings {
   return { ...s, strokeColor: cloneColor(s.strokeColor), fillColor: cloneColor(s.fillColor) };
@@ -131,7 +139,7 @@ export function cloneVectorObject(o: VectorObject): VectorObject {
     case 'line':
       return { ...o, p0: cp(o.p0), p1: cp(o.p1), settings: cloneLineSettings(o.settings) };
     case 'path':
-      return { ...o, nodes: cloneNodes(o.nodes), settings: cloneLineSettings(o.settings) };
+      return { ...o, nodes: cloneNodes(o.nodes), holes: o.holes ? o.holes.map(cloneNodes) : undefined, settings: cloneLineSettings(o.settings) };
     case 'shape':
       return { ...o, center: cp(o.center), settings: cloneShapeSettings(o.settings) };
     case 'smart':
@@ -143,6 +151,7 @@ export function cloneVectorObject(o: VectorObject): VectorObject {
         runs: o.runs.map((r) => ({ text: r.text, style: { ...r.style } })),
         settings: cloneTextSettings(o.settings),
         fallback: { ...o.fallback },
+        path: o.path ? cloneTextPath(o.path) : undefined,
       };
   }
 }
@@ -151,7 +160,7 @@ export function cloneVectorObjects(list: VectorObject[]): VectorObject[] {
   return list.map(cloneVectorObject);
 }
 
-/** Dane z pliku .fig: uzupełnia brakujące pola i odrzuca obiekty uszkodzone. */
+/** Dane z pliku .ryc: uzupełnia brakujące pola i odrzuca obiekty uszkodzone. */
 export function reviveVectorObjects(raw: unknown): VectorObject[] {
   if (!Array.isArray(raw)) return [];
   const out: VectorObject[] = [];
@@ -189,12 +198,16 @@ export function drawVectorObject(ctx: CanvasRenderingContext2D, o: VectorObject)
       renderVectorLine(ctx, o.p0, o.p1, { ...o.settings, blendMode: 'SrcOver' });
       break;
     case 'path':
-      renderVectorPath(ctx, o.nodes, o.closed, { ...o.settings, blendMode: 'SrcOver' });
+      renderVectorPath(ctx, o.nodes, o.closed, { ...o.settings, blendMode: 'SrcOver' }, o.holes);
       break;
     case 'shape':
       renderVectorShape(ctx, o.center, o.width, o.height, o.angle, { ...o.settings, blendMode: 'SrcOver' }, o.flipX, o.flipY);
       break;
     case 'text':
+      if (o.path) {
+        renderPathText(ctx, o);
+        break;
+      }
       renderVectorText(
         ctx,
         o.center,
@@ -323,6 +336,10 @@ function computeVectorObjectBounds(o: VectorObject): VecBounds {
     }
     case 'text': {
       const s = o.settings;
+      if (o.path) {
+        const e = pathTextExtent(o, Math.max(24, s.strokeWidth * 2 + 24));
+        if (e) return { x0: Math.floor(e.x0), y0: Math.floor(e.y0), x1: Math.ceil(e.x1), y1: Math.ceil(e.y1) };
+      }
       const inset = getTextInset(s);
       let extH = o.height;
       let extW = o.width;
@@ -365,7 +382,7 @@ export function vectorObjectLabel(o: VectorObject): string {
     case 'line':
       return 'Linia';
     case 'path':
-      return o.freehand ? 'Pisak' : o.closed ? 'Krzywa zamknięta' : 'Krzywa';
+      return o.freehand ? 'Pisak' : o.holes?.length ? 'Krzywa złożona' : o.closed ? 'Krzywa zamknięta' : 'Krzywa';
     case 'smart':
       return o.disk ? o.disk.name : 'Obiekt inteligentny';
     case 'shape':
@@ -393,24 +410,25 @@ export function hitTestVectorObject(o: VectorObject, p: SKPoint, tol: number): b
     case 'path': {
       const hit = nearestOnPath(o.nodes, o.closed, p);
       if (hit && hit.dist <= Math.max(o.settings.strokeWidth / 2, 0) + tol) return true;
+      if (o.holes) {
+        for (const h of o.holes) {
+          const hh = nearestOnPath(h, true, p);
+          if (hh && hh.dist <= Math.max(o.settings.strokeWidth / 2, 0) + tol) return true;
+        }
+      }
       if (o.closed && o.nodes.length > 2 && o.settings.fillMode !== 'none') {
         const c = document.createElement('canvas').getContext('2d')!;
-        const path = new Path2D();
-        const pts = o.nodes;
-        path.moveTo(pts[0].x, pts[0].y);
-        for (let i = 0; i < pts.length; i++) {
-          const a = pts[i];
-          const b = pts[(i + 1) % pts.length];
-          path.bezierCurveTo((a.hout ?? a).x, (a.hout ?? a).y, (b.hin ?? b).x, (b.hin ?? b).y, b.x, b.y);
-        }
-        path.closePath();
-        return c.isPointInPath(path, p.x, p.y);
+        return c.isPointInPath(pathWithHoles(o.nodes, o.holes), p.x, p.y);
       }
       return false;
     }
     case 'smart':
     case 'shape':
     case 'text': {
+      if (o.kind === 'text' && o.path) {
+        const hp = nearestOnPath(o.path.nodes, o.path.closed, p);
+        return !!hp && hp.dist <= Math.abs(o.path.gap) + o.settings.fontSize * 0.8 + tol;
+      }
       const dx = p.x - o.center.x;
       const dy = p.y - o.center.y;
       const c = Math.cos(-o.angle);
@@ -451,11 +469,23 @@ export function translateVectorObject<T extends VectorObject>(o: T, dx: number, 
         mv(n.hin);
         mv(n.hout);
       }
+      for (const h of o.holes ?? []) for (const n of h) {
+        mv(n);
+        mv(n.hin);
+        mv(n.hout);
+      }
       break;
     case 'shape':
     case 'smart':
     case 'text':
       mv(o.center);
+      if (o.kind === 'text' && o.path) {
+        for (const n of o.path.nodes) {
+          mv(n);
+          mv(n.hin);
+          mv(n.hout);
+        }
+      }
       break;
   }
   invalidateVectorObject(o);
@@ -478,6 +508,10 @@ export function vectorObjectTightBounds(o: VectorObject): VecBounds {
     case 'shape':
     case 'smart':
     case 'text': {
+      if (o.kind === 'text' && o.path) {
+        const e = pathTextExtent(o, 0);
+        if (e) return { x0: Math.floor(e.x0), y0: Math.floor(e.y0), x1: Math.ceil(e.x1), y1: Math.ceil(e.y1) };
+      }
       let h = o.height;
       let w = o.width;
       if (o.kind === 'text') {
@@ -512,7 +546,7 @@ export function vectorObjectTightBounds(o: VectorObject): VecBounds {
 }
 
 /** Klucz niezależny od kolejności pól (do porównywania obiektów). */
-export function vectorObjectKey(o: VectorObject): string {
+function vectorObjectKey(o: VectorObject): string {
   return JSON.stringify(o, (_k, v) =>
     v && typeof v === 'object' && !Array.isArray(v)
       ? Object.keys(v)
@@ -527,7 +561,7 @@ export function vectorObjectKey(o: VectorObject): string {
 
 /**
  * Tani odpowiednik `vectorObjectKey` do porównań klatka po klatce w trakcie edycji na żywo: długie napisy (PNG obiektu
- * inteligentnego, dokument .fig) są skracane do długości i próbki znaków, więc klatka nie serializuje megabajtów base64.
+ * inteligentnego, dokument .ryc) są skracane do długości i próbki znaków, więc klatka nie serializuje megabajtów base64.
  * Do ostatecznego porównania (zatwierdzenie edycji) nadal służy pełny `vectorObjectKey`.
  */
 export function vectorObjectLiveKey(o: VectorObject): string {
@@ -558,8 +592,35 @@ export function vectorObjectsEqual(a: VectorObject, b: VectorObject): boolean {
  * i przesunięta o (dx, dy) już po skalowaniu. Pozwala narysować obiekt tymi samymi rendererami w innej
  * rozdzielczości (np. miniatura warstwy), zamiast skalować gotowe piksele.
  */
-export function scaleVectorObject(o: VectorObject, S: number, dx = 0, dy = 0): VectorObject {
+/**
+ * Bez wygładzania renderer przyciąga obrys do pikseli dokumentu (patrz `snapCoord`). Widok wektorowy skaluje obiekt przed
+ * renderem, więc przyciągamy tu, w pikselach dokumentu, a skalowanej kopii dajemy `noSnap` (żeby nie przyciągać drugi raz).
+ */
+function snapObjectToDocPixels(o: VectorObject): VectorObject {
   const c = cloneVectorObject(o);
+  if (c.kind === 'line') {
+    const odd = Math.max(1, Math.round(c.settings.strokeWidth)) % 2 === 1;
+    c.p0 = snapPoint(c.p0, odd ? 0.5 : 0);
+    c.p1 = snapPoint(c.p1, odd ? 0.5 : 0);
+  } else if (c.kind === 'path') {
+    const sw = Math.max(0, Math.round(c.settings.strokeWidth));
+    const closed = c.closed && c.nodes.length > 2;
+    const grid: 0 | 0.5 = closed ? ((c.settings.strokeAlignment ?? 'center') === 'center' && sw % 2 === 1 ? 0.5 : 0) : sw % 2 === 1 ? 0.5 : 0;
+    c.nodes = snapNodes(c.nodes, grid);
+    if (c.holes) c.holes = c.holes.map((h) => snapNodes(h, grid));
+  } else if (c.kind === 'shape' && Math.abs(c.angle) < 0.001) {
+    const b = snapShapeBox(c.center, c.width, c.height, Math.max(0, c.settings.strokeWidth), c.settings.strokeAlignment);
+    c.center = b.center;
+    c.width = b.width;
+    c.height = b.height;
+  }
+  return c;
+}
+
+export function scaleVectorObject(o: VectorObject, S: number, dx = 0, dy = 0): VectorObject {
+  const hard = S !== 1 && (o.kind === 'line' || o.kind === 'path' || o.kind === 'shape') && !o.settings.antiAliasing && !o.settings.noSnap;
+  const c = cloneVectorObject(hard ? snapObjectToDocPixels(o) : o);
+  if (hard && (c.kind === 'line' || c.kind === 'path' || c.kind === 'shape')) c.settings.noSnap = true;
   const sp = (p: SKPoint | null | undefined) => {
     if (p) {
       p.x = p.x * S + dx;
@@ -578,7 +639,13 @@ export function scaleVectorObject(o: VectorObject, S: number, dx = 0, dy = 0): V
         sp(n.hin);
         sp(n.hout);
       }
+      for (const h of c.holes ?? []) for (const n of h) {
+        sp(n);
+        sp(n.hin);
+        sp(n.hout);
+      }
       c.settings.strokeWidth *= S;
+      if (c.settings.fillTexture) c.settings.fillTexture.scale *= S;
       break;
     case 'shape':
       sp(c.center);
@@ -586,6 +653,7 @@ export function scaleVectorObject(o: VectorObject, S: number, dx = 0, dy = 0): V
       c.height *= S;
       c.settings.strokeWidth *= S;
       c.settings.cornerRadius *= S;
+      if (c.settings.fillTexture) c.settings.fillTexture.scale *= S;
       break;
     case 'smart':
       sp(c.center);
@@ -602,12 +670,22 @@ export function scaleVectorObject(o: VectorObject, S: number, dx = 0, dy = 0): V
       if (c.settings.padding) c.settings.padding *= S;
       c.fallback.fontSize *= S;
       for (const r of c.runs) r.style.fontSize *= S;
+      if (c.path) {
+        for (const n of c.path.nodes) {
+          sp(n);
+          sp(n.hin);
+          sp(n.hout);
+        }
+        c.path.offset *= S;
+        c.path.gap *= S;
+      }
       // układ (łamanie wierszy, położenie wyrazów) liczymy w jednostkach dokumentu, a dopiero potem skalujemy
       c.docSrc = { obj: o.kind === 'text' && o.docSrc ? o.docSrc.obj : (o as VecText), S: (o.kind === 'text' && o.docSrc ? o.docSrc.S : 1) * S };
       break;
   }
   return c;
 }
+
 
 /** Przekształcenia ortogonalne warstwy: odbicie w poziomie / pionie, obrót o 90° w prawo / w lewo, obrót o 180°. */
 export type LayerTransformOp = 'flipH' | 'flipV' | 'cw' | 'ccw' | 'r180';
@@ -632,11 +710,23 @@ export function transformVectorObject(o: VectorObject, op: LayerTransformOp, map
         mp(n.hin);
         mp(n.hout);
       }
+      for (const h of o.holes ?? []) for (const n of h) {
+        mp(n);
+        mp(n.hin);
+        mp(n.hout);
+      }
       break;
     case 'shape':
     case 'smart':
     case 'text': {
       mp(o.center);
+      if (o.kind === 'text' && o.path) {
+        for (const n of o.path.nodes) {
+          mp(n);
+          mp(n.hin);
+          mp(n.hout);
+        }
+      }
       if (op === 'flipH' || op === 'flipV') {
         o.angle = -o.angle;
         if (o.kind !== 'text') {

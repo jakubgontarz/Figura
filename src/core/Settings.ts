@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useSyncExternalStore } from 'react';
 import type { LengthUnit } from './Units.ts';
 import { persist } from './Persist.ts';
 import { THEME_IDS, ThemeId } from './Theme.ts';
@@ -16,6 +17,8 @@ export type RenderMode = 'performance' | 'balanced' | 'quality';
 
 export interface Settings {
   // --- Nowy dokument ---
+  /** Co robi program po uruchomieniu: tworzy pusty nowy dokument albo pokazuje ekran powitalny bez dokumentów */
+  startupMode: 'new' | 'empty';
   /** Zawartość warstwy „Tło” nowego dokumentu: białe, kolor tła (drugi kolor) albo brak (sama przezroczysta warstwa) */
   newDocBackground: 'white' | 'secondary' | 'none';
   newDocWidth: number;
@@ -45,7 +48,9 @@ export interface Settings {
   antsSpeed: 'slow' | 'normal' | 'fast';
   // --- Wydajność i pamięć ---
   renderMode: RenderMode;
-  gpu: 'auto' | 'safe' | 'off';
+  /** Wyświetlanie obiektów wektorowych: w pikselach płótna albo ostro, w pikselach ekranu (przełącznik na pasku statusu) */
+  vectorRender: 'pixels' | 'vectors';
+  gpu: 'auto' | 'off';
   /** Przy oddaleniu poniżej 50% pokazuj pomniejszoną, uśrednioną kopię obrazu zamiast skalowania przez przeglądarkę (bez aliasingu) */
   downscaleSmooth: boolean;
   previewCacheMB: number;
@@ -53,17 +58,26 @@ export interface Settings {
   // --- Historia ---
   historyMB: number;
   historySteps: number;
+  // --- Kopia zapasowa (autozapis) ---
+  autosaveEnabled: boolean;
+  autosaveSeconds: number;
   // --- Narzędzia i widok ---
   snapRadius: number;
   wheelMode: 'zoom' | 'scroll';
   wheelZoomStep: number;
   zoomStep: number;
   defaultInterpolation: 'nearest-neighbor' | 'bilinear' | 'bicubic';
+  // --- Zaznaczenie AI ---
+  /** Folder z modelami AI (każdy model w osobnym podfolderze z plikiem model.json); '' = folder domyślny w danych aplikacji */
+  aiModelsDir: string;
+  /** Adres, z którego przycisk „Pobierz model” pobiera pliki (na wyraźne życzenie użytkownika) */
+  aiDownloadBase: string;
   // --- Skróty klawiszowe narzędzi (tylko zmienione względem domyślnych: id narzędzia -> klawisz) ---
   toolKeys: Record<string, string>;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  startupMode: 'new',
   newDocBackground: 'white',
   newDocWidth: 800,
   newDocHeight: 600,
@@ -85,17 +99,22 @@ export const DEFAULT_SETTINGS: Settings = {
   antsAnimated: true,
   antsSpeed: 'normal',
   renderMode: 'balanced',
+  vectorRender: 'pixels',
   gpu: 'auto',
   downscaleSmooth: true,
   previewCacheMB: 128,
   fxCacheMB: 420,
   historyMB: 1024,
   historySteps: 20000,
+  autosaveEnabled: true,
+  autosaveSeconds: 60,
   snapRadius: 8,
   wheelMode: 'zoom',
   wheelZoomStep: 15,
   zoomStep: 25,
   defaultInterpolation: 'bilinear',
+  aiModelsDir: '',
+  aiDownloadBase: 'https://huggingface.co/SharpAI/sam2-hiera-tiny-onnx/resolve/main/',
   toolKeys: {},
 };
 
@@ -166,6 +185,10 @@ class SettingsStore {
       const d = DEFAULT_SETTINGS[k];
       if (typeof r[k] === typeof d) o[k] = r[k];
     }
+    // dawny tryb „bezpieczny” już nie istnieje: zapisana wartość 'safe' (albo inna nieznana) wraca do automatycznego
+    out.autosaveSeconds = Math.max(10, Math.min(3600, Math.round(out.autosaveSeconds) || 60));
+    if (out.gpu !== 'off') out.gpu = 'auto';
+    if (out.startupMode !== 'empty') out.startupMode = 'new';
     if (!THEME_IDS.includes(out.theme)) out.theme = DEFAULT_SETTINGS.theme;
     if (!/^#[0-9a-fA-F]{6}$/.test(out.accent)) out.accent = DEFAULT_SETTINGS.accent;
     out.accent = out.accent.toLowerCase();
@@ -220,3 +243,8 @@ class SettingsStore {
 }
 
 export const settings = new SettingsStore();
+
+/** Bieżące ustawienia programu w komponencie; odświeża się po każdej zmianie. */
+export function useSettings(): Settings {
+  return useSyncExternalStore(settings.subscribe, () => settings.get());
+}

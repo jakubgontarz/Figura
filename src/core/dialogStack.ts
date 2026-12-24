@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useSyncExternalStore } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 
 /**
  * Stos otwartych okien dialogowych: ostatni element jest „na wierzchu”. Kliknięcie okna wynosi je na wierzch,
@@ -62,8 +62,41 @@ export function dialogOwnsKey(e: KeyboardEvent, testId: string): boolean {
   const top = dialogStack.top();
   if (top !== null && top !== testId) return false;
   // otwarty mały panel koloru sam obsługuje Esc / Enter
-  if ((e.key === 'Escape' || e.key === 'Enter') && document.querySelector('[data-color-popover]')) return false;
+  if ((e.key === 'Escape' || e.key === 'Enter') && document.querySelector('[data-color-popover], [data-select-popup]')) return false;
   if (e.key === 'Escape' && e.target instanceof HTMLElement && (e.target.dataset.capturing !== undefined || e.target.dataset.scrubEditing !== undefined)) return false;
   claimed.add(e);
   return true;
+}
+
+/**
+ * Klawisze okna z formularzem: Esc anuluje, Enter zatwierdza (poza przyciskami i listami).
+ * Gdy Enter naciśnięto w polu tekstowym, pole najpierw zatwierdza wpisaną wartość (własna obsługa Enter), a okno zamyka się dopiero po niej.
+ * `anyInputDefers`: tak samo dla każdego pola `input`, nie tylko tekstowych. `active`: false, gdy komponent jest zamontowany, ale okno ukryte.
+ */
+export function useFormDialogKeys(id: string, onCancel: () => void, submit: () => void, anyInputDefers = false, active = true): void {
+  const latest = useRef({ onCancel, submit });
+  latest.current = { onCancel, submit };
+  useEffect(() => {
+    // okno zamknięte (komponent zamontowany, ale ukryty) nie może przechwytywać Enter / Esc przeznaczonych dla płótna
+    if (!active) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!dialogOwnsKey(e, id)) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        latest.current.onCancel();
+      } else if (e.key === 'Enter') {
+        const t = e.target as HTMLElement | null;
+        if (t instanceof HTMLSelectElement || t instanceof HTMLButtonElement) return;
+        if (t instanceof HTMLInputElement && (anyInputDefers || t.type === 'text')) setTimeout(() => latest.current.submit(), 0);
+        else {
+          e.preventDefault();
+          e.stopPropagation();
+          latest.current.submit();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [id, anyInputDefers, active]);
 }
