@@ -1,0 +1,11 @@
+{
+  // SAM 2 Tiny (ONNX). Wartości pominięte przyjmują domyślne dla rodziny „sam2”.
+  // Nazwy tensorów NIE są zgadywane – sprawdź je w „Test modelu” (diagnostyka) i popraw, jeśli się różnią.
+  "title": "SAM 2 Tiny",
+  "family": "sam2",
+  // W przeglądarce użyj wersji .ort (zoptymalizowanej dla WebGPU); zwykły encoder.onnx kończy się ShapeInferenceError.
+  "encoder": { "file": "encoder.with_runtime_opt.ort" },
+  "decoder": { "file": "decoder.onnx" },
+  "inputSize": 1024,
+  "resize": "squash"
+}

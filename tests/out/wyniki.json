@@ -1,0 +1,2697 @@
+[
+  {
+    "suite": "01 · Start programu i dokument",
+    "name": "program startuje bez błędów i ma otwarty dokument 800 × 600",
+    "ok": true,
+    "ms": 2334,
+    "msg": ""
+  },
+  {
+    "suite": "01 · Start programu i dokument",
+    "name": "nowy dokument ma warstwy „Warstwa 1” i „Tło”",
+    "ok": true,
+    "ms": 1644,
+    "msg": ""
+  },
+  {
+    "suite": "01 · Start programu i dokument",
+    "name": "dokument jest biały",
+    "ok": true,
+    "ms": 1776,
+    "msg": ""
+  },
+  {
+    "suite": "01 · Start programu i dokument",
+    "name": "Ctrl+N tworzy nowy dokument o podanym rozmiarze",
+    "ok": true,
+    "ms": 3120,
+    "msg": ""
+  },
+  {
+    "suite": "01 · Start programu i dokument",
+    "name": "okno „Nowy dokument” zamyka się klawiszem Escape",
+    "ok": true,
+    "ms": 1611,
+    "msg": ""
+  },
+  {
+    "suite": "01 · Start programu i dokument",
+    "name": "menu Plik, Edycja, Zaznacz, Widok, Obraz i Warstwy otwierają się",
+    "ok": true,
+    "ms": 3123,
+    "msg": ""
+  },
+  {
+    "suite": "01 · Start programu i dokument",
+    "name": "Ctrl+F otwiera wyszukiwarkę poleceń, a Escape ją zamyka",
+    "ok": true,
+    "ms": 1695,
+    "msg": ""
+  },
+  {
+    "suite": "01 · Start programu i dokument",
+    "name": "wyszukiwarka poleceń znajduje „Symetria rysowania”",
+    "ok": true,
+    "ms": 2182,
+    "msg": ""
+  },
+  {
+    "suite": "01 · Start programu i dokument",
+    "name": "zoom: Ctrl+0 daje 100%, Ctrl+= powiększa, Ctrl+- zmniejsza, Ctrl+9 dopasowuje",
+    "ok": true,
+    "ms": 2070,
+    "msg": ""
+  },
+  {
+    "suite": "01 · Start programu i dokument",
+    "name": "przyciski paska stanu: jednostki px / mm / cm / cal przełączają się",
+    "ok": true,
+    "ms": 2393,
+    "msg": ""
+  },
+  {
+    "suite": "01 · Start programu i dokument",
+    "name": "zakładki: nowa karta dodaje dokument, zamknięcie ją usuwa",
+    "ok": true,
+    "ms": 3583,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "pędzel maluje czerwoną linię (kolor domyślny) i nie rusza reszty płótna",
+    "ok": true,
+    "ms": 1996,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "rozmiar pędzla: grubość linii odpowiada polu „Rozmiar”",
+    "ok": true,
+    "ms": 2090,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "klawisze [ i ] zmieniają rozmiar pędzla",
+    "ok": true,
+    "ms": 1740,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "wybór koloru z palety (LPM) zmienia kolor pędzla",
+    "ok": true,
+    "ms": 2157,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "czarny kolor z palety daje czarną linię",
+    "ok": true,
+    "ms": 2229,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "klawisz X zamienia kolor główny z dodatkowym (biały pędzel nie jest widoczny na białym tle)",
+    "ok": true,
+    "ms": 2803,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "PPM na próbce ustawia kolor dodatkowy; X wstawia go jako główny",
+    "ok": true,
+    "ms": 2324,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "gumka kasuje pociągnięcie na warstwie (odsłania tło)",
+    "ok": true,
+    "ms": 2386,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "Shift + klik rysuje linię prostą od ostatniego punktu",
+    "ok": true,
+    "ms": 1903,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "Cofnij (Ctrl+Z) usuwa pociągnięcie, Ponów (Ctrl+Y) przywraca",
+    "ok": true,
+    "ms": 2923,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "każde pociągnięcie to osobny wpis historii: dwa Ctrl+Z cofają dwie linie",
+    "ok": true,
+    "ms": 3211,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "panel Historia pokazuje wpisy i pozwala wrócić do wcześniejszego stanu",
+    "ok": true,
+    "ms": 2529,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "wygładzanie pociągnięcia: przycisk „Wygładzanie” przełącza się",
+    "ok": true,
+    "ms": 1502,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "pędzel nie maluje na ukrytej warstwie",
+    "ok": true,
+    "ms": 2871,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "pędzel nie maluje na zablokowanej warstwie",
+    "ok": true,
+    "ms": 2738,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "rysowanie poza granicą płótna nie powoduje błędów",
+    "ok": true,
+    "ms": 2402,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "ostatnio używane kolory: po zmianie koloru pojawia się rząd próbek",
+    "ok": true,
+    "ms": 4485,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "ostatnie kolory: klik w próbkę ustawia kolor główny",
+    "ok": true,
+    "ms": 5022,
+    "msg": ""
+  },
+  {
+    "suite": "02 · Pędzel, gumka, kolory i historia",
+    "name": "ostatnie kolory: przycisk „Wyczyść” opróżnia listę",
+    "ok": true,
+    "ms": 4499,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "domyślnie symetria jest wyłączona: powstaje jedno pociągnięcie",
+    "ok": true,
+    "ms": 2617,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "pionowa oś: pociągnięcie jest odbite względem x = 400",
+    "ok": true,
+    "ms": 3277,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "pozioma oś: pociągnięcie jest odbite względem y = 300",
+    "ok": true,
+    "ms": 3365,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "obie osie: cztery kopie w czterech ćwiartkach",
+    "ok": true,
+    "ms": 3209,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "promieniowa (domyślnie 6 osi): sześć kopii wokół środka",
+    "ok": true,
+    "ms": 3200,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "promieniowa 4 osie: obrót o 90° (punkt (500,300) → (400,400), (300,300), (400,200))",
+    "ok": true,
+    "ms": 4014,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "kalejdoskop 4 osie: 8 kopii (obroty i odbicia)",
+    "ok": true,
+    "ms": 4025,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "powrót do „Wyłączona” wyłącza odbicia",
+    "ok": true,
+    "ms": 3709,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "jedno Ctrl+Z cofa pociągnięcie razem ze wszystkimi odbiciami",
+    "ok": true,
+    "ms": 3482,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "gumka też rysuje symetrycznie",
+    "ok": true,
+    "ms": 3831,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "symetria działa też przy linii prostej Shift + klik",
+    "ok": true,
+    "ms": 3137,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "osie symetrii są widoczne na płótnie przy pędzlu (różowa linia przerywana)",
+    "ok": true,
+    "ms": 3136,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "osie symetrii nie są pokazywane, gdy wybrane narzędzie nie rysuje (np. zaznaczenie)",
+    "ok": true,
+    "ms": 2956,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "menu Symetria rysowania: zaznacza aktywny tryb",
+    "ok": true,
+    "ms": 2790,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "pasek opcji: lista „Symetria” pokazuje wybrany tryb i pole „Osi” dla trybów obrotowych",
+    "ok": true,
+    "ms": 2903,
+    "msg": ""
+  },
+  {
+    "suite": "03 · Symetria rysowania (pędzel i gumka)",
+    "name": "pędzel z dużym rozmiarem przy symetrii nie powoduje błędów programu",
+    "ok": true,
+    "ms": 3945,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "zaznaczenie prostokątne + wypełnienie: czerwony prostokąt dokładnie w zaznaczeniu",
+    "ok": true,
+    "ms": 3351,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "zaznaczenie eliptyczne + wypełnienie: środek wypełniony, narożnik pusty",
+    "ok": true,
+    "ms": 3094,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "zaznaczenie odręczne (lasso): trójkąt",
+    "ok": true,
+    "ms": 3357,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Ctrl+A zaznacza wszystko: wypełnienie obejmuje cały dokument",
+    "ok": true,
+    "ms": 3016,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Ctrl+D odznacza: kolejne rysowanie nie jest ograniczone",
+    "ok": true,
+    "ms": 3030,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Ctrl+I odwraca zaznaczenie: wypełnienie obejmuje wszystko poza prostokątem",
+    "ok": true,
+    "ms": 3308,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "pędzel maluje tylko wewnątrz zaznaczenia",
+    "ok": true,
+    "ms": 2996,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "gumka działa tylko wewnątrz zaznaczenia",
+    "ok": true,
+    "ms": 4040,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "klawisz Delete czyści zaznaczony obszar warstwy",
+    "ok": true,
+    "ms": 3644,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Ctrl dodaje do zaznaczenia (suma dwóch prostokątów)",
+    "ok": true,
+    "ms": 3558,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Shift przy zaznaczaniu daje kwadrat",
+    "ok": true,
+    "ms": 3108,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Ctrl+Alt zostawia część wspólną dwóch prostokątów",
+    "ok": true,
+    "ms": 3646,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Alt odejmuje od zaznaczenia (dziura w prostokącie)",
+    "ok": true,
+    "ms": 3509,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "magiczna różdżka zaznacza obszar o jednolitym kolorze",
+    "ok": true,
+    "ms": 4352,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "magiczna różdżka kliknięta w tło zaznacza wszystko poza prostokątem",
+    "ok": true,
+    "ms": 4389,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Zaznacz > Rozszerz/zmniejsz zaznaczenie: powiększenie o 10 px",
+    "ok": true,
+    "ms": 4095,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Zaznacz > Zapisz zaznaczenie i Wczytaj zaznaczenie",
+    "ok": true,
+    "ms": 3530,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Obraz > Przytnij do zaznaczenia zmienia rozmiar dokumentu",
+    "ok": true,
+    "ms": 2823,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Cofnij po przycięciu przywraca rozmiar 800 × 600",
+    "ok": true,
+    "ms": 3216,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "zaznaczenie można przesunąć narzędziem „Przekształć zaznaczenie” (T)",
+    "ok": true,
+    "ms": 3983,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Escape podczas rysowania zaznaczenia nie zostawia zaznaczenia",
+    "ok": true,
+    "ms": 2618,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "zaznaczenie wyprowadzone poza płótno jest przycinane do dokumentu",
+    "ok": true,
+    "ms": 3198,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Po Rozszerz zaznaczenie: tryb „dodaj” (Ctrl) dołącza nowy prostokąt do istniejącego zaznaczenia",
+    "ok": true,
+    "ms": 4790,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Po Rozszerz zaznaczenie: tryb „odejmij” (Alt) wycina dziurę, reszta zostaje",
+    "ok": true,
+    "ms": 4746,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Po Rozszerz zaznaczenie: tryb „część wspólna” (Ctrl+Alt) zostawia tylko przecięcie",
+    "ok": true,
+    "ms": 4877,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Po Zmniejsz zaznaczenie: tryb „dodaj” działa tak samo jak na zwykłym zaznaczeniu",
+    "ok": true,
+    "ms": 4862,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "Po Rozszerz zaznaczenie: tryb „dodaj” przy zaznaczeniu elipsą i lassem również działa",
+    "ok": true,
+    "ms": 5615,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "lasso punkt po punkcie: Backspace cofa ostatnio kliknięty punkt",
+    "ok": true,
+    "ms": 3844,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "lasso punkt po punkcie: Backspace cofa całe pociągnięcie swobodne (od wciśnięcia do puszczenia), a nie jeden punkt",
+    "ok": true,
+    "ms": 4782,
+    "msg": ""
+  },
+  {
+    "suite": "04 · Zaznaczenia",
+    "name": "lasso punkt po punkcie: kolejne Backspace cofają akcje po kolei aż do końca sesji",
+    "ok": true,
+    "ms": 4538,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "wiadro (F): klik na pustej warstwie wypełnia cały dokument kolorem głównym",
+    "ok": true,
+    "ms": 2220,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "wiadro: wypełnia obszar na zewnątrz kwadratu, kwadrat zostaje",
+    "ok": true,
+    "ms": 3389,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "wiadro: klik wewnątrz kwadratu zmienia tylko kwadrat",
+    "ok": true,
+    "ms": 3324,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "wiadro respektuje zaznaczenie",
+    "ok": true,
+    "ms": 2656,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "gradient (G): przeciągnięcie daje płynne przejście z koloru głównego do dodatkowego",
+    "ok": true,
+    "ms": 2962,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "okno „Gradient (presety i punkty)” otwiera się i zamyka",
+    "ok": true,
+    "ms": 2044,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "pipeta (K): pobiera kolor z płótna do koloru głównego",
+    "ok": true,
+    "ms": 3160,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "pole HEX ustawia kolor główny, pędzel maluje tym kolorem",
+    "ok": true,
+    "ms": 2591,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "Edycja > Wypełnij kolorem dodatkowym",
+    "ok": true,
+    "ms": 2792,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "Edycja > Wyczyść usuwa zawartość warstwy w zaznaczeniu",
+    "ok": true,
+    "ms": 3557,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "krycie koloru: półprzezroczysty pędzel daje jaśniejszy kolor niż pełny",
+    "ok": true,
+    "ms": 3381,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "tryb mieszania pędzla: „Mnożenie” na białym tle nie zmienia bieli, na kolorze ciemnieje",
+    "ok": true,
+    "ms": 3902,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "Alt+Backspace wypełnia zaznaczenie kolorem podstawowym",
+    "ok": true,
+    "ms": 3259,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "Ctrl+Backspace wypełnia zaznaczenie kolorem dodatkowym",
+    "ok": true,
+    "ms": 3476,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "Alt+Backspace bez zaznaczenia wypełnia całą warstwę",
+    "ok": true,
+    "ms": 2525,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "Alt+Backspace można cofnąć (Ctrl+Z)",
+    "ok": true,
+    "ms": 3002,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "Skróty Alt+Backspace i Ctrl+Backspace są podpowiedziane w menu Edycja i na liście skrótów w ustawieniach",
+    "ok": true,
+    "ms": 3108,
+    "msg": ""
+  },
+  {
+    "suite": "05 · Wypełnienie, gradient, pipeta, kolory",
+    "name": "Ctrl+Backspace w polu tekstowym (wyszukiwarka skrótów) nie wypełnia zaznaczenia",
+    "ok": true,
+    "ms": 3409,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Warstwy > Dodaj warstwę rastrową dodaje nową warstwę nad aktywną i ją zaznacza",
+    "ok": true,
+    "ms": 2011,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Warstwy > Dodaj grupę dodaje grupę",
+    "ok": true,
+    "ms": 2003,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Warstwy > Usuń warstwę usuwa aktywną warstwę (z jej zawartością)",
+    "ok": true,
+    "ms": 2843,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Cofnij po usunięciu warstwy przywraca ją razem z zawartością",
+    "ok": true,
+    "ms": 3123,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Warstwy > Duplikuj tworzy kopię warstwy z tą samą zawartością",
+    "ok": true,
+    "ms": 3768,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Ukryj i Pokaż warstwę przełączają widoczność zawartości",
+    "ok": true,
+    "ms": 3886,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Spłaszcz w dół łączy warstwę z poniższą i zachowuje wygląd",
+    "ok": true,
+    "ms": 4141,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Spłaszcz wszystko zostawia jedną warstwę",
+    "ok": true,
+    "ms": 3865,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "kolejność warstw: Przesuń w dół chowa czerwoną kreskę pod niebieską",
+    "ok": true,
+    "ms": 5985,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "krycie warstwy 50% rozjaśnia zawartość",
+    "ok": true,
+    "ms": 2984,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "tryb mieszania warstwy: „Mnożenie” czerwonej kreski nad czerwonym kwadratem nie zmienia czerwieni, nad białym też",
+    "ok": true,
+    "ms": 2760,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "zmiana nazwy warstwy: podwójne kliknięcie, wpisanie, Enter",
+    "ok": true,
+    "ms": 2089,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "warstwę można zablokować: zablokowana nie przyjmuje pędzla, odblokowana tak",
+    "ok": true,
+    "ms": 4305,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Warstwy > Odbij w poziomie odwraca zawartość warstwy (kreska ukośna zmienia kierunek)",
+    "ok": true,
+    "ms": 3000,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Warstwy > Odbij w pionie odwraca zawartość warstwy",
+    "ok": true,
+    "ms": 2914,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Warstwy > Obróć o 180° (litera L z narożnikiem w lewym górnym rogu przechodzi do prawego dolnego)",
+    "ok": true,
+    "ms": 3287,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Warstwy > Obróć w prawo zamienia poziomą kreskę w pionową",
+    "ok": true,
+    "ms": 3003,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Warstwy > Dodaj maskę rastrową: maska pozwala ukryć część warstwy czarnym pędzlem",
+    "ok": true,
+    "ms": 3302,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Warstwy > Usuń maskę po dodaniu maski",
+    "ok": true,
+    "ms": 3014,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "Warstwy > Przekształć na warstwę wektorową / dodaj warstwę wektorową",
+    "ok": true,
+    "ms": 2212,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "przyciski panelu Warstwy: duplikuj i usuń",
+    "ok": true,
+    "ms": 2472,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "przeciąganie warstwy na liście zmienia kolejność",
+    "ok": true,
+    "ms": 2475,
+    "msg": ""
+  },
+  {
+    "suite": "06 · Warstwy",
+    "name": "wiele warstw: 12 dodanych warstw nie powoduje błędów",
+    "ok": true,
+    "ms": 7451,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Obraz > Zmień rozmiar: szerokość 400 przy zablokowanych proporcjach daje 400 × 300",
+    "ok": true,
+    "ms": 2822,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Obraz > Zmień rozmiar w procentach: 50% daje 400 × 300",
+    "ok": true,
+    "ms": 2785,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Zmiana rozmiaru skaluje zawartość (blok 100 px po zmniejszeniu o połowę ma 50 px)",
+    "ok": true,
+    "ms": 4466,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Cofnij po zmianie rozmiaru przywraca 800 × 600",
+    "ok": true,
+    "ms": 3172,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Obraz > Rozmiar płótna (względny): +200 px szerokości daje 1000 × 600",
+    "ok": true,
+    "ms": 2832,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Rozmiar płótna: kotwica na środku przesuwa zawartość o połowę dodanej szerokości",
+    "ok": true,
+    "ms": 4709,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Obraz > Odbij w poziomie odbija cały obraz względem środka dokumentu",
+    "ok": true,
+    "ms": 3816,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Obraz > Odbij w pionie",
+    "ok": true,
+    "ms": 3795,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Obraz > Obróć w prawo zamienia wymiary na 600 × 800",
+    "ok": true,
+    "ms": 2334,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Obraz > Obróć w lewo zamienia wymiary na 600 × 800 i przenosi blok z lewego górnego rogu w lewy dolny",
+    "ok": true,
+    "ms": 3918,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Obraz > Obróć o 180° przenosi blok z lewego górnego rogu w prawy dolny",
+    "ok": true,
+    "ms": 3875,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Obraz > Przytnij do przezroczystości (po usunięciu białego tła) dopasowuje dokument do zawartości",
+    "ok": true,
+    "ms": 4617,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Obraz > Spłaszcz łączy wszystkie warstwy w jedną",
+    "ok": true,
+    "ms": 3000,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Widok > Siatka włącza i wyłącza siatkę (widoczną od dużego powiększenia)",
+    "ok": true,
+    "ms": 10474,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Widok > Linijka pokazuje i chowa linijki",
+    "ok": true,
+    "ms": 2335,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Narzędzie Prowadnice: kliknięcie wstawia prowadnicę, Delete ją usuwa",
+    "ok": true,
+    "ms": 3439,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Widok > Powiększ / Zmniejsz / Rozmiar rzeczywisty zmieniają zoom w pasku stanu",
+    "ok": true,
+    "ms": 3848,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Widok > Dopasuj do zaznaczenia jest nieaktywne bez zaznaczenia, a aktywne z zaznaczeniem",
+    "ok": true,
+    "ms": 2502,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Edycja > Kopiuj i Wklej do nowej warstwy rastrowej duplikują zaznaczony fragment",
+    "ok": true,
+    "ms": 4442,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Edycja > Wytnij usuwa zaznaczony fragment",
+    "ok": true,
+    "ms": 4035,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Ctrl+C / Ctrl+V: skrót wklejania przywraca skopiowany fragment",
+    "ok": true,
+    "ms": 4942,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Plik > Właściwości dokumentu pokazuje wymiary i liczbę warstw",
+    "ok": true,
+    "ms": 2261,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Właściwości dokumentu: zmiana DPI zmienia rozmiar wydruku, nie liczbę pikseli",
+    "ok": true,
+    "ms": 3008,
+    "msg": ""
+  },
+  {
+    "suite": "07 · Obraz, widok, schowek, właściwości dokumentu",
+    "name": "Navigator pokazuje podgląd dokumentu",
+    "ok": true,
+    "ms": 1544,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Warstwy > Dodaj warstwę wektorową dodaje warstwę „Wektor 1”",
+    "ok": true,
+    "ms": 2415,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Prostokąt (bez wypełnienia): obrys czerwony, środek pusty",
+    "ok": true,
+    "ms": 4635,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Prostokąt z wypełnieniem kolorem głównym: środek czerwony",
+    "ok": true,
+    "ms": 5379,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Esc anuluje kształt, który nie został zatwierdzony",
+    "ok": true,
+    "ms": 4413,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Elipsa: środek wypełniony, róg ramki pusty",
+    "ok": true,
+    "ms": 5041,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Trójkąt: dolny róg wypełniony, górny lewy róg ramki pusty",
+    "ok": true,
+    "ms": 5107,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Romb: środek wypełniony, róg ramki pusty",
+    "ok": true,
+    "ms": 5734,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Gwiazda: środek wypełniony",
+    "ok": true,
+    "ms": 5428,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Serce, Strzałka, Wielokąt, Zaokrąglony prostokąt: każdy rysuje coś w środku",
+    "ok": true,
+    "ms": 10859,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Shift przy kształcie wymusza proporcje (kwadrat)",
+    "ok": true,
+    "ms": 4876,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Cofnij (Ctrl+Z) usuwa narysowany kształt, Ponów (Ctrl+Y) przywraca",
+    "ok": true,
+    "ms": 5714,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Linia prosta: czerwony piksel na linii, biały obok",
+    "ok": true,
+    "ms": 4042,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Linia z Shift przyciąga kąt do 45° (przekątna)",
+    "ok": true,
+    "ms": 3746,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Obrys: zwiększenie grubości pogrubia linię",
+    "ok": true,
+    "ms": 4046,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Zaznaczanie wektorowe: kliknięcie w kształt aktywuje „Usuń zaznaczone obiekty”",
+    "ok": true,
+    "ms": 5252,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Usuń zaznaczone obiekty kasuje kształt, ale zostawia warstwę",
+    "ok": true,
+    "ms": 5792,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Duplikuj zaznaczone obiekty tworzy kopię (więcej pikseli na płótnie lub przesunięta kopia)",
+    "ok": true,
+    "ms": 7189,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Przeciągnięcie zaznaczonego obiektu przesuwa go",
+    "ok": true,
+    "ms": 6730,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Zmiana wypełnienia zaznaczonego obiektu na „brak” zostawia sam obrys",
+    "ok": true,
+    "ms": 5660,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Przekształć na warstwę rastrową zachowuje wygląd i zmienia liczniki w Właściwościach",
+    "ok": true,
+    "ms": 5919,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Maska wektorowa: pozycja menu aktywna tylko na warstwie wektorowej",
+    "ok": true,
+    "ms": 2887,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Dodaj maskę wektorową uaktywnia „Usuń maskę”, a usunięcie ją wyłącza",
+    "ok": true,
+    "ms": 5061,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Dodaj grupę dodaje warstwę grupy",
+    "ok": true,
+    "ms": 2336,
+    "msg": ""
+  },
+  {
+    "suite": "08 · Obiekty wektorowe (kształty, linie, zaznaczanie, maski)",
+    "name": "Odbicie warstwy wektorowej w poziomie odbija zawartość względem jej środka",
+    "ok": true,
+    "ms": 7620,
+    "msg": ""
+  },
+  {
+    "suite": "09 · Narzędzie Tekst",
+    "name": "Tekst: wpisany napis pojawia się na płótnie",
+    "ok": true,
+    "ms": 4201,
+    "msg": ""
+  },
+  {
+    "suite": "09 · Narzędzie Tekst",
+    "name": "Tekst: Esc anuluje niezatwierdzony napis",
+    "ok": true,
+    "ms": 4137,
+    "msg": ""
+  },
+  {
+    "suite": "09 · Narzędzie Tekst",
+    "name": "Tekst: Ctrl+Enter zatwierdza napis",
+    "ok": true,
+    "ms": 4097,
+    "msg": ""
+  },
+  {
+    "suite": "09 · Narzędzie Tekst",
+    "name": "Tekst: przełączenie narzędzia zatwierdza napis",
+    "ok": true,
+    "ms": 4091,
+    "msg": ""
+  },
+  {
+    "suite": "09 · Narzędzie Tekst",
+    "name": "Tekst: Cofnij usuwa zatwierdzony napis",
+    "ok": true,
+    "ms": 4758,
+    "msg": ""
+  },
+  {
+    "suite": "09 · Narzędzie Tekst",
+    "name": "Tekst: napis jest narysowany kolorem głównym (czerwonym)",
+    "ok": true,
+    "ms": 4197,
+    "msg": ""
+  },
+  {
+    "suite": "09 · Narzędzie Tekst",
+    "name": "Tekst: większy rozmiar czcionki daje więcej pikseli",
+    "ok": true,
+    "ms": 6673,
+    "msg": ""
+  },
+  {
+    "suite": "09 · Narzędzie Tekst",
+    "name": "Tekst: wiele linijek (Enter) zajmuje więcej miejsca w pionie",
+    "ok": true,
+    "ms": 6710,
+    "msg": ""
+  },
+  {
+    "suite": "09 · Narzędzie Tekst",
+    "name": "Tekst: Backspace usuwa znak",
+    "ok": true,
+    "ms": 4075,
+    "msg": ""
+  },
+  {
+    "suite": "09 · Narzędzie Tekst",
+    "name": "Tekst na warstwie wektorowej tworzy edytowalny obiekt tekstowy",
+    "ok": true,
+    "ms": 6279,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Negatyw: czerwony blok staje się cyjanowy",
+    "ok": true,
+    "ms": 5010,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Negatyw: Cofnij przywraca czerwony",
+    "ok": true,
+    "ms": 5638,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Negatyw: Anuluj w oknie nie zmienia obrazu",
+    "ok": true,
+    "ms": 4676,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Skala szarości: czerwony blok ma równe składowe RGB",
+    "ok": true,
+    "ms": 5021,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Progowanie: czerwony (jasność 76) przy progu 128 daje czerń",
+    "ok": true,
+    "ms": 4801,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Efekt działa tylko na wybranej warstwie (tło pozostaje białe)",
+    "ok": true,
+    "ms": 4738,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja Jasność i kontrast: suwak Jasność +100 rozjaśnia czerwony",
+    "ok": true,
+    "ms": 5268,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Rozmycie Gaussa: krawędź bloku staje się miękka",
+    "ok": true,
+    "ms": 5201,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Górnoprzepustowy: jednolity środek bloku staje się szary 128",
+    "ok": true,
+    "ms": 5071,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Górnoprzepustowy: na granicy dwóch kolorów zostaje wyraźny ślad (jasna strona > 128, ciemna < 128 w zielonym kanale)",
+    "ok": true,
+    "ms": 6925,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Górnoprzepustowy: „Wynik w odcieniach szarości” daje R=G=B",
+    "ok": true,
+    "ms": 7148,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Mediana: krawędź bloku zostaje ostra (biel przy krawędzi nie różowieje), środek czerwony",
+    "ok": true,
+    "ms": 7204,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Mediana: cienka (3 px) pionowa linia znika przy promieniu 8",
+    "ok": true,
+    "ms": 7826,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Pikselizacja: blok pozostaje czerwony w środku",
+    "ok": true,
+    "ms": 5426,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Efekt jest widoczny na liście jako zmiana warstwy (Cofnij/Ponów działa dwukrotnie)",
+    "ok": true,
+    "ms": 6475,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Dodaj stylizacje jest dostępne dla warstwy z zawartością",
+    "ok": true,
+    "ms": 3110,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Mapa gradientu: domyślny czarno-biały zamienia czerwony na szarość o jasności ~76",
+    "ok": true,
+    "ms": 4998,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Mapa gradientu: „Odwróć gradient” daje jasność ~179",
+    "ok": true,
+    "ms": 5695,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Mapa gradientu: preset „Ocean” koloruje czerwony na niebieskawo",
+    "ok": true,
+    "ms": 5658,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Mikser kanałów: ustawienia domyślne niczego nie zmieniają",
+    "ok": true,
+    "ms": 4709,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Mikser kanałów: tryb monochromatyczny daje szarość 0,4·255 ≈ 102",
+    "ok": true,
+    "ms": 5125,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Mikser kanałów: czerwony kanał wyjściowy = 0 % czerwonego + 100 % zielonego usuwa czerwień",
+    "ok": true,
+    "ms": 5891,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Kolory selektywne: ustawienia domyślne niczego nie zmieniają",
+    "ok": true,
+    "ms": 4623,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Kolory selektywne: Czerwienie, Magenta −100 % zamienia czerwień w żółć",
+    "ok": true,
+    "ms": 6020,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Kolory selektywne: zmiana w zakresie Niebieskie nie rusza czerwonego bloku",
+    "ok": true,
+    "ms": 6159,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Kolory selektywne: Czerń +100 % (bezwzględnie) na bieli tła nie zmienia czerwonego bloku",
+    "ok": true,
+    "ms": 5851,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Jasność i kontrast” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4337,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Barwa / Nasycenie / Jasność” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4347,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Negatyw” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4765,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Skala szarości” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4864,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Cienie / Półtony / Światła” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4393,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Ekspozycja” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4379,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Progowanie” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4519,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Posteryzacja” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4785,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Temperatura i odcień” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4472,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Jaskrawość” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4211,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Tonowanie podzielone” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4547,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Mapa gradientu” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4375,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Mikser kanałów” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4500,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Korekcja „Kolory selektywne” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4233,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Rozmycie Gaussa” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4500,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Rozmycie w ruchu” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4523,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Rozmycie radialne” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4582,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Wyostrzenie” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4560,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Górnoprzepustowy” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4541,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Mediana” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 6105,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Szum” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4913,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Pikselizacja” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4855,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Winieta” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4605,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Płaskorzeźba” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4662,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Znajdź krawędzie” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4700,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Rozmycie powierzchniowe” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4596,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Rozmycie soczewki” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4494,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Aberracja chromatyczna” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4646,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Półton (raster)” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4509,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Ziarno filmowe” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4608,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Poświata” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 5165,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Fala” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4740,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Skręcenie” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4388,
+    "msg": ""
+  },
+  {
+    "suite": "10 · Korekcje i filtry",
+    "name": "Filtr „Wypukłość” otwiera okno i zatwierdza się bez błędów",
+    "ok": true,
+    "ms": 4690,
+    "msg": ""
+  },
+  {
+    "suite": "11 · Pliki, okna dialogowe, historia, karty",
+    "name": "Znacznik niezapisanych zmian pojawia się po rysowaniu",
+    "ok": true,
+    "ms": 2149,
+    "msg": ""
+  },
+  {
+    "suite": "11 · Pliki, okna dialogowe, historia, karty",
+    "name": "Plik > Nowy: okno ma domyślny rozmiar 800 × 600 i tworzy dokument o podanym rozmiarze",
+    "ok": true,
+    "ms": 3144,
+    "msg": ""
+  },
+  {
+    "suite": "11 · Pliki, okna dialogowe, historia, karty",
+    "name": "Plik > Nowy tworzy nową kartę",
+    "ok": true,
+    "ms": 3204,
+    "msg": ""
+  },
+  {
+    "suite": "11 · Pliki, okna dialogowe, historia, karty",
+    "name": "Eksport: okno pokazuje formaty PNG, JPEG, WebP i BMP",
+    "ok": true,
+    "ms": 2057,
+    "msg": ""
+  },
+  {
+    "suite": "11 · Pliki, okna dialogowe, historia, karty",
+    "name": "Eksport: przełączanie formatów nie powoduje błędów",
+    "ok": true,
+    "ms": 3036,
+    "msg": ""
+  },
+  {
+    "suite": "11 · Pliki, okna dialogowe, historia, karty",
+    "name": "Drukowanie: okno pokazuje papier, orientację i marginesy",
+    "ok": true,
+    "ms": 2056,
+    "msg": ""
+  },
+  {
+    "suite": "11 · Pliki, okna dialogowe, historia, karty",
+    "name": "Okno „O programie” otwiera się i zamyka",
+    "ok": true,
+    "ms": 1719,
+    "msg": ""
+  },
+  {
+    "suite": "11 · Pliki, okna dialogowe, historia, karty",
+    "name": "Panel Historia: po rysowaniu widać wpisy, a kliknięcie starszego cofa obraz",
+    "ok": true,
+    "ms": 2798,
+    "msg": ""
+  },
+  {
+    "suite": "11 · Pliki, okna dialogowe, historia, karty",
+    "name": "Cofnij przez Edycja > Cofnij i Ponów jest dostępne po cofnięciu",
+    "ok": true,
+    "ms": 3243,
+    "msg": ""
+  },
+  {
+    "suite": "11 · Pliki, okna dialogowe, historia, karty",
+    "name": "Ostatnio używane kolory: po malowaniu wiersz pojawia się w panelu kolorów",
+    "ok": true,
+    "ms": 3387,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Ustawienia > Wydajność: sekcja otwiera się bez błędów",
+    "ok": true,
+    "ms": 2485,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Ustawienia > Historia i pamięć: sekcja otwiera się bez błędów",
+    "ok": true,
+    "ms": 2579,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Ustawienia > Wygląd: sekcja otwiera się bez błędów",
+    "ok": true,
+    "ms": 2793,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Ustawienia > Nowy dokument: sekcja otwiera się bez błędów",
+    "ok": true,
+    "ms": 2724,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Ustawienia > Widok i narzędzia: sekcja otwiera się bez błędów",
+    "ok": true,
+    "ms": 2692,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Ustawienia > Zaznaczenie AI: sekcja otwiera się bez błędów",
+    "ok": true,
+    "ms": 2779,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Ustawienia > Skróty klawiszowe: sekcja otwiera się bez błędów",
+    "ok": true,
+    "ms": 2870,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Ustawienia: okno zamyka się przyciskiem X",
+    "ok": true,
+    "ms": 2446,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Pędzel",
+    "ok": true,
+    "ms": 1858,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Gumka",
+    "ok": true,
+    "ms": 1857,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Wypełnienie",
+    "ok": true,
+    "ms": 2146,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Gradient",
+    "ok": true,
+    "ms": 1920,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Pipeta",
+    "ok": true,
+    "ms": 1914,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Kształty",
+    "ok": true,
+    "ms": 1879,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Linia",
+    "ok": true,
+    "ms": 1822,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Tekst",
+    "ok": true,
+    "ms": 2289,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Nawigacja",
+    "ok": true,
+    "ms": 1918,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Lupa",
+    "ok": true,
+    "ms": 2263,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Zaznaczenie",
+    "ok": true,
+    "ms": 1859,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Skrót klawiszowy wybiera narzędzie: Pieczątka",
+    "ok": true,
+    "ms": 1886,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Ustawienia pędzla: okno otwiera się i zamyka",
+    "ok": true,
+    "ms": 2452,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Przyciąganie i Pokazuj efekty: przełączniki w pasku stanu reagują",
+    "ok": true,
+    "ms": 2567,
+    "msg": ""
+  },
+  {
+    "suite": "12 · Ustawienia, skróty, narzędzia w pasku",
+    "name": "Jednostki: przełączenie px → mm → cm → in zmienia zapis rozmiaru, a px go przywraca",
+    "ok": true,
+    "ms": 2710,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Wiadro: kliknięcie w puste tło wypełnia obszar kolorem głównym",
+    "ok": true,
+    "ms": 2790,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Wiadro: wypełnienie zatrzymuje się na krawędzi narysowanego bloku",
+    "ok": true,
+    "ms": 4906,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Gradient: przeciągnięcie tworzy przejście kolorów (lewy i prawy brzeg różne)",
+    "ok": true,
+    "ms": 3912,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Pipeta: pobiera kolor spod kursora do koloru głównego",
+    "ok": true,
+    "ms": 4437,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Gumka: przeciągnięcie przez blok usuwa jego piksele",
+    "ok": true,
+    "ms": 4414,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Pędzel: linia ma kolor główny, a Cofnij ją usuwa",
+    "ok": true,
+    "ms": 3039,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Różdżka: kliknięcie w blok zaznacza go, wypełnienie nie wychodzi poza blok",
+    "ok": true,
+    "ms": 5243,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Zaznaczenie elipsy: wypełnienie omija róg ramki",
+    "ok": true,
+    "ms": 3427,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Lasso: zamknięty trójkąt zaznacza obszar",
+    "ok": true,
+    "ms": 4032,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Lupa: kliknięcie powiększa widok",
+    "ok": true,
+    "ms": 2067,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Nawigacja (Ręka): przeciągnięcie nie zmienia obrazu",
+    "ok": true,
+    "ms": 4615,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Przekształcenie zawartości: Ctrl+T otwiera tryb i Esc go zamyka bez zmian",
+    "ok": true,
+    "ms": 3849,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Pieczątka klonująca: Ctrl+klik ustawia źródło, a malowanie kopiuje",
+    "ok": true,
+    "ms": 4216,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Zastępowanie koloru: malowanie po niebieskim bloku zmienia go na kolor główny",
+    "ok": true,
+    "ms": 5053,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Deformacja i pędzel korekcyjny: wybór narzędzia i przeciągnięcie nie powoduje błędów",
+    "ok": true,
+    "ms": 4142,
+    "msg": ""
+  },
+  {
+    "suite": "13 · Pozostałe narzędzia",
+    "name": "Zaznaczenie AI / transformacja zaznaczenia: wybór narzędzia nie powoduje błędów",
+    "ok": true,
+    "ms": 2353,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Plik > Nowy...",
+    "ok": true,
+    "ms": 3358,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Plik > Nowy ze schowka",
+    "ok": true,
+    "ms": 3059,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Plik > Eksportuj...",
+    "ok": true,
+    "ms": 3522,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Plik > Drukuj...",
+    "ok": true,
+    "ms": 3497,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Plik > Właściwości dokumentu...",
+    "ok": true,
+    "ms": 3527,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Cofnij",
+    "ok": true,
+    "ms": 3501,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Historia operacji",
+    "ok": true,
+    "ms": 3154,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Wytnij",
+    "ok": true,
+    "ms": 3170,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Kopiuj",
+    "ok": true,
+    "ms": 3262,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Kopiuj spłaszczone",
+    "ok": true,
+    "ms": 3321,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Wklej",
+    "ok": true,
+    "ms": 3236,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Wklej do nowej warstwy rastrowej",
+    "ok": true,
+    "ms": 3323,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Wklej do nowej warstwy wektorowej",
+    "ok": true,
+    "ms": 3542,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Wyczyść",
+    "ok": true,
+    "ms": 3384,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Wypełnij kolorem podstawowym",
+    "ok": true,
+    "ms": 3311,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Wypełnij kolorem dodatkowym",
+    "ok": true,
+    "ms": 3216,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Gradient (presety i punkty)...",
+    "ok": true,
+    "ms": 3571,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Ustawienia pędzla...",
+    "ok": true,
+    "ms": 3764,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Edycja > Ustawienia...",
+    "ok": true,
+    "ms": 3484,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Zaznacz > Zaznacz wszystko",
+    "ok": true,
+    "ms": 3175,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Zaznacz > Odwróć zaznaczenie",
+    "ok": true,
+    "ms": 3135,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Widok > Powiększ",
+    "ok": true,
+    "ms": 3152,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Widok > Zmniejsz",
+    "ok": true,
+    "ms": 3281,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Widok > Dopasuj do okna",
+    "ok": true,
+    "ms": 3354,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Widok > Rozmiar rzeczywisty",
+    "ok": true,
+    "ms": 3481,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Widok > Siatka",
+    "ok": true,
+    "ms": 3269,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Widok > Linijka",
+    "ok": true,
+    "ms": 3366,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Widok > Prowadnice",
+    "ok": true,
+    "ms": 3370,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Widok > Pokazuj efekty",
+    "ok": true,
+    "ms": 3163,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Obraz > Przytnij do przezroczystości",
+    "ok": true,
+    "ms": 3276,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Obraz > Zmień rozmiar...",
+    "ok": true,
+    "ms": 3449,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Obraz > Rozmiar płótna...",
+    "ok": true,
+    "ms": 3516,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Obraz > Odbij w poziomie",
+    "ok": true,
+    "ms": 3264,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Obraz > Odbij w pionie",
+    "ok": true,
+    "ms": 3232,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Obraz > Obróć w prawo",
+    "ok": true,
+    "ms": 3314,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Obraz > Obróć w lewo",
+    "ok": true,
+    "ms": 3343,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Obraz > Obróć o 180°",
+    "ok": true,
+    "ms": 3187,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Obraz > Spłaszcz",
+    "ok": true,
+    "ms": 3210,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Dodaj warstwę rastrową",
+    "ok": true,
+    "ms": 3373,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Dodaj warstwę wektorową",
+    "ok": true,
+    "ms": 3500,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Dodaj grupę",
+    "ok": true,
+    "ms": 3877,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Usuń warstwę",
+    "ok": true,
+    "ms": 3626,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Duplikuj",
+    "ok": true,
+    "ms": 3570,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Spłaszcz w dół",
+    "ok": true,
+    "ms": 3323,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Spłaszcz wszystko",
+    "ok": true,
+    "ms": 3415,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Ukryj warstwę",
+    "ok": true,
+    "ms": 3643,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Zablokuj warstwę",
+    "ok": true,
+    "ms": 3409,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Przekształć na warstwę wektorową",
+    "ok": true,
+    "ms": 3454,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Odbij w poziomie",
+    "ok": true,
+    "ms": 3361,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Odbij w pionie",
+    "ok": true,
+    "ms": 3202,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Obróć w prawo",
+    "ok": true,
+    "ms": 3299,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Obróć w lewo",
+    "ok": true,
+    "ms": 3517,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Obróć o 180°",
+    "ok": true,
+    "ms": 3313,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Tryb mieszania...",
+    "ok": true,
+    "ms": 3621,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Krycie...",
+    "ok": true,
+    "ms": 3507,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Przesuń w dół",
+    "ok": true,
+    "ms": 3183,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Dodaj maskę rastrową",
+    "ok": true,
+    "ms": 3311,
+    "msg": ""
+  },
+  {
+    "suite": "14 · Test dymny: każda pozycja menu bez błędów",
+    "name": "Menu Warstwy > Dodaj stylizacje",
+    "ok": true,
+    "ms": 3523,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Menu węzła: ostry węzeł środkowy ma pozycje „Zaokrąglij…” i „Zetnij…”",
+    "ok": true,
+    "ms": 3923,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Menu węzła: końcowy węzeł krzywej otwartej nie ma zaokrąglania ani ścięcia",
+    "ok": true,
+    "ms": 3850,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Zaokrąglij r = 40: róg znika, łuk i proste odcinki zostają",
+    "ok": true,
+    "ms": 6299,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Zetnij o 40: róg zastąpiony ukośnym odcinkiem",
+    "ok": true,
+    "ms": 6108,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Zaokrąglenie: zbyt duży promień pokazuje komunikat i zostawia okno otwarte",
+    "ok": true,
+    "ms": 5975,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Zaokrąglenie: Esc zamyka okno bez zmian",
+    "ok": true,
+    "ms": 4537,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Zaokrąglenie: po operacji węzeł można dalej edytować (menu węzła nadal działa)",
+    "ok": true,
+    "ms": 5452,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Odsuń (kształt) na zewnątrz o 30 px: kopia obrysu po obu stronach prostokąta",
+    "ok": true,
+    "ms": 7849,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Odsuń (kształt) do wewnątrz o 30 px: mniejszy prostokąt w środku",
+    "ok": true,
+    "ms": 7023,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Odsuń (linia): strona 1 daje kopię nad linią, strona 2 pod nią",
+    "ok": true,
+    "ms": 6806,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Odsuń (linia): druga strona",
+    "ok": true,
+    "ms": 6439,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Odsuń (linia): „Obie” tworzy kopie po obu stronach",
+    "ok": true,
+    "ms": 6466,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Odsuń: Cofnij usuwa odsunięcie, oryginał zostaje",
+    "ok": true,
+    "ms": 7611,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Odsuń: okno wymaga dodatniej odległości (przycisk nieaktywny dla 0)",
+    "ok": true,
+    "ms": 5320,
+    "msg": ""
+  },
+  {
+    "suite": "15 · Zaokrąglij, Zetnij (węzły) i Odsuń (krzywe)",
+    "name": "Odsuń: pozycji nie ma w menu obiektu dla samego tekstu",
+    "ok": true,
+    "ms": 5411,
+    "msg": ""
+  },
+  {
+    "suite": "16 · Powtórz ostatni filtr / korekcję",
+    "name": "na początku „Powtórz” jest nieaktywne w obu podmenu",
+    "ok": true,
+    "ms": 3433,
+    "msg": ""
+  },
+  {
+    "suite": "16 · Powtórz ostatni filtr / korekcję",
+    "name": "menu: powtórzenie korekcji bez okna (Negatyw x2 = czerwony)",
+    "ok": true,
+    "ms": 6943,
+    "msg": ""
+  },
+  {
+    "suite": "16 · Powtórz ostatni filtr / korekcję",
+    "name": "skrót Ctrl+Shift+M powtarza korekcję, jedno Cofnij cofa jedno powtórzenie",
+    "ok": true,
+    "ms": 6886,
+    "msg": ""
+  },
+  {
+    "suite": "16 · Powtórz ostatni filtr / korekcję",
+    "name": "lista korekcji w panelu warstw ma „Powtórz” i działa",
+    "ok": true,
+    "ms": 6277,
+    "msg": ""
+  },
+  {
+    "suite": "16 · Powtórz ostatni filtr / korekcję",
+    "name": "filtr: powtórzenie skrótem Ctrl+Shift+F bez okna, zmienia obraz",
+    "ok": true,
+    "ms": 6550,
+    "msg": ""
+  },
+  {
+    "suite": "16 · Powtórz ostatni filtr / korekcję",
+    "name": "wyszukiwarka poleceń zawiera oba polecenia",
+    "ok": true,
+    "ms": 2598,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Mikser kanałów (kolorowy)",
+    "ok": true,
+    "ms": 1677,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Mikser kanałów (monochromatyczny)",
+    "ok": true,
+    "ms": 1642,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Mapa gradientu (trzy kolory)",
+    "ok": true,
+    "ms": 1643,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Mapa gradientu (odwrócona, z przezroczystością obrazu)",
+    "ok": true,
+    "ms": 1625,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Kolory selektywne (względnie)",
+    "ok": true,
+    "ms": 1546,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Kolory selektywne (bezwzględnie)",
+    "ok": true,
+    "ms": 1688,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Jaskrawość (dodatnia)",
+    "ok": true,
+    "ms": 1727,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Jaskrawość (ujemna)",
+    "ok": true,
+    "ms": 1601,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Tonowanie podzielone",
+    "ok": true,
+    "ms": 1630,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Górnoprzepustowy",
+    "ok": true,
+    "ms": 1741,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Górnoprzepustowy (szary, z przezroczystością)",
+    "ok": true,
+    "ms": 1640,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Mediana (promień 1)",
+    "ok": true,
+    "ms": 1528,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Mediana (promień 3, z przezroczystością)",
+    "ok": true,
+    "ms": 1523,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Mediana (promień 5)",
+    "ok": true,
+    "ms": 1568,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Szum (równomierny, kolorowy)",
+    "ok": true,
+    "ms": 1662,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Szum (Gaussa, monochromatyczny)",
+    "ok": true,
+    "ms": 1572,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Ziarno filmowe (tonalne)",
+    "ok": true,
+    "ms": 1601,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Ziarno filmowe (kolorowe, przesunięte okno)",
+    "ok": true,
+    "ms": 1696,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Pikselizacja (środek komórki)",
+    "ok": true,
+    "ms": 1755,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Pikselizacja (średnia)",
+    "ok": true,
+    "ms": 1596,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU = CPU: Pikselizacja (średnia, z przezroczystością, przesunięte okno)",
+    "ok": true,
+    "ms": 1626,
+    "msg": ""
+  },
+  {
+    "suite": "17 · Zgodność GPU i CPU (korekcje i filtry)",
+    "name": "GPU: Mediana o dużym promieniu (> 5 px) nie jest zgłaszana jako obsługiwana przez GPU, a mała tak",
+    "ok": true,
+    "ms": 1441,
+    "msg": ""
+  }
+]

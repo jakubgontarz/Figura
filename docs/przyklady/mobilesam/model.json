@@ -1,0 +1,9 @@
+{
+  // MobileSAM / SAM 1 (ONNX): dekoder przyjmuje punkt dopełniający (−1), gdy nie ma ramki.
+  "title": "MobileSAM",
+  "family": "sam1",
+  "encoder": { "file": "encoder.onnx" },
+  "decoder": { "file": "decoder.onnx" },
+  "inputSize": 1024,
+  "resize": "letterbox"
+}
